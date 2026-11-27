@@ -12,6 +12,7 @@ snaptty is a CLI tool that creates styled screenshots from CLI commands.
 - Separate distinct logical stages inside functions with blank lines.
 - Comment only non-obvious constraints, ordering, or surprises instead of narrating what the code already says, and update stale comments when behavior changes.
 - Document public and cross-module items with a concise brief, adding `# Errors`, `# Panics`, and `# Safety` sections only when applicable. Omit empty contract sections, redundant prose across levels, and `# Examples` unless they materially clarify use.
+- Use `anyhow` for error handling and propagation, writing `anyhow::Result` fully qualified and attaching `.context` or `.with_context` to non-obvious errors.
 
 ## Verification
 
