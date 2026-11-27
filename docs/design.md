@@ -67,10 +67,10 @@ snaptty -o build.svg -c -- cargo test
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `-- <COMMAND...>` | *(required)* | Command and arguments executed directly via `argv` (no intermediate shell interpolation). |
-| `--shell [SHELL]` | off | Execute the command through a system shell (`$SHELL -c` / `sh -c` on Unix; `pwsh`/`cmd` on Windows) instead of direct `argv` execution. |
+| `-- <COMMAND...>` | *(required)* | Command and arguments executed directly via `argv` (no intermediate shell interpolation). `--` is optional when the command does not start with `-`, though recommended for clarity. |
+| `--shell[=<SHELL>]` | off | Execute the command through a system shell (`$SHELL -c` / `sh -c` on Unix; `pwsh`/`cmd` on Windows) instead of direct `argv` execution. Use `--shell=<SHELL>` to specify a shell executable. |
 | `--timeout <DURATION>` | `30s` | Maximum execution time before terminating the child process (`0` disables the timeout). |
-| `--ignore-exit-code` | off | Exit `0` even if the executed command exits with a non-zero status. |
+| `--ignore-exit-code` / `--no-ignore-exit-code` | off | Exit `0` even if the executed command exits with a non-zero status (or explicitly propagate it to override `config.toml`). |
 
 **Exit code behavior**: When the executed command exits with a non-zero code (e.g., a failing test or compiler error), `snaptty` **still renders and writes/copies the screenshot**, then exits with the command's exit code (unless `--ignore-exit-code` is passed). If `snaptty` itself fails (invalid arguments, spawn failure, render/I/O error), it exits with a `snaptty` error status and prints the reason to `stderr`.
 
@@ -100,9 +100,9 @@ snaptty -o build.svg -c -- cargo test
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--prompt <TEXT>` | `"$ "` | Prefix rendered before the displayed command on the synthetic prompt line. |
-| `--no-command` | off | Hide the synthetic command prompt line entirely. |
+| `--command` / `--no-command` | on | Show or hide the synthetic command prompt line (`--command` overrides `config.toml`). |
 | `--title <TEXT>` | auto | Explicit window title. Overrides automatic title derivation. |
-| `--no-title` | off | Hide the window title text (keeps window chrome unless a borderless theme is chosen). |
+| `--show-title` / `--no-title` | on | Show or hide the window title text (`--show-title` overrides `config.toml`; keeps window chrome unless a borderless theme is chosen). |
 
 **Automatic title resolution**:
 1. Explicit `--title <TEXT>` (highest precedence).
@@ -118,10 +118,10 @@ snaptty -o build.svg -c -- cargo test
 | `--theme <NAME_OR_PATH>` | bundled default | Kitty color theme name or path to a `.conf` file. |
 | `--background <SPEC>` | `transparent` | Outer canvas backdrop (`transparent`, hex color, or linear gradient). |
 | `--padding <PX>` | `24` | Outer canvas margin around the window (room for drop shadow). |
-| `--no-shadow` | off | Disable the window drop shadow. |
+| `--shadow` / `--no-shadow` | on | Enable or disable the window drop shadow (`--shadow` overrides `config.toml`). |
 | `--font <NAME_OR_PATH>` | bundled JetBrains Mono | Font family name or path to a `.ttf`/`.otf` font file. |
 | `--font-size <PX>` | `14` | Terminal font size in logical pixels. |
-| `--scale <FACTOR>` | `2.0` | Rasterization scale factor for PNG output (HiDPI / Retina crispness). |
+| `--scale <FACTOR>` | `2` | Rasterization scale factor for PNG output (HiDPI / Retina crispness). |
 
 ### Configuration & Discovery Flags
 
@@ -181,7 +181,7 @@ On startup (unless `--no-config` or an explicit `--config` path is passed), if `
 # Typography and canvas styling
 # font = "JetBrains Mono"
 # font_size = 14
-# scale = 2.0
+# scale = 2
 # background = "transparent"
 # padding = 24
 # shadow = true
@@ -283,7 +283,7 @@ In keeping with the repository's core architectural guideline—**pure logic ove
      - **Standalone SVG text**: emits `<text>` elements by default so `.svg` files remain small and text-selectable.
    - **PNG Rasterizer (Edge)**:
      - Loads the bundled default monospace font (e.g., JetBrains Mono via `include_bytes!`) into `fontdb`, plus any user `--font` file or system font fallback.
-     - Parses the generated SVG with `usvg` and renders to a `tiny-skia` pixmap via `resvg` scaled by `--scale` (default `2.0`), encoding the result as PNG.
+     - Parses the generated SVG with `usvg` and renders to a `tiny-skia` pixmap via `resvg` scaled by `--scale` (default `2`), encoding the result as PNG.
 
 7. **`clipboard` (Cross-Platform Edge)**:
    - Copies the rendered PNG image directly to the primary system clipboard:
@@ -316,7 +316,7 @@ In keeping with the repository's core architectural guideline—**pure logic ove
 Track implementation progress by updating these checklists as milestones are completed.
 
 ### Milestone 1 — Core Pipeline & MVP
-- [ ] CLI argument parsing (`clap`) with `--output`, `--rows`, `--columns`, `--max-rows`, `--max-columns`, `--prompt`, `--no-command`, `--title`, `--no-title`, `--theme`, `--window-theme`, `--window-mode`, `--font`, `--font-size`, `--scale`, `--config`, `--no-config`.
+- [x] CLI argument parsing (`clap`) defining the full v1 CLI surface (`--output`, `--format`, `--clipboard`, `--shell`, `--timeout`, `--ignore-exit-code`, `--rows`, `--columns`, `--max-rows`, `--max-columns`, `--prompt`, `--command`/`--no-command`, `--title`, `--show-title`/`--no-title`, `--theme`, `--window-theme`, `--window-mode`, `--background`, `--padding`, `--shadow`/`--no-shadow`, `--font`, `--font-size`, `--scale`, `--config`, `--no-config`, `--list-themes`, `--list-window-themes`).
 - [ ] First-run auto-generated commented `config.toml` and config merging.
 - [ ] Cross-platform PTY execution (`portable-pty`), EOF on stdin, non-zero exit code preservation, and `--timeout`.
 - [ ] Pure VT100/ANSI screen extraction, adaptive shrinking / static sizing, and top-down truncation with indicator.

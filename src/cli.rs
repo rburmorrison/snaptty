@@ -1,0 +1,753 @@
+mod args;
+mod types;
+
+use std::ffi::OsString;
+use std::fmt;
+use std::num::NonZeroU16;
+
+use clap::error::ErrorKind;
+use clap::{CommandFactory as _, Parser as _};
+
+use args::{ConfigDiscoveryArgs, ExecutionArgs, OutputArgs, RawArgs, TitleArgs};
+pub use types::{
+    Action, BackgroundSpec, CaptureOptions, CommandInvocation, ConfigSource, DimensionConstraint,
+    FileOutput, OutputFormat, OutputTargets, ShellProgram, TimeoutSetting, TitleOverride,
+    WindowMode, WindowTheme, infer_output_format,
+};
+
+/// Parses process command-line arguments into a validated [`Action`], exiting on failure.
+#[must_use]
+pub fn parse() -> Action {
+    match try_parse_from(std::env::args_os()) {
+        Ok(action) => action,
+        Err(error) => error.exit(),
+    }
+}
+
+/// Parses an explicit argument iterator into a validated [`Action`].
+///
+/// # Errors
+///
+/// Returns a [`clap::Error`] if argument syntax, flag constraints, or semantic validation fail.
+pub fn try_parse_from<I, T>(arguments: I) -> Result<Action, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let raw = RawArgs::try_parse_from(arguments)?;
+
+    validate(raw)
+}
+
+fn cli_error(kind: ErrorKind, message: impl fmt::Display) -> clap::Error {
+    RawArgs::command().error(kind, message)
+}
+
+fn validate(raw: RawArgs) -> Result<Action, clap::Error> {
+    if raw.config_discovery.list_themes {
+        return Ok(Action::ListThemes);
+    }
+
+    if raw.config_discovery.list_window_themes {
+        return Ok(Action::ListWindowThemes);
+    }
+
+    let output = resolve_output_targets(raw.output)?;
+    let timeout = raw.execution.timeout;
+    let ignore_exit_code = resolve_toggle(
+        raw.execution.ignore_exit_code,
+        raw.execution.no_ignore_exit_code,
+    );
+    let command = resolve_command(raw.execution, raw.target_command)?;
+
+    ensure_non_empty(raw.styling.theme.as_deref(), "--theme")?;
+    ensure_non_empty(raw.styling.font.as_deref(), "--font")?;
+
+    Ok(Action::Capture(Box::new(CaptureOptions {
+        output,
+        command,
+        timeout,
+        ignore_exit_code,
+        rows: resolve_dimension(raw.sizing.rows, raw.sizing.max_rows),
+        columns: resolve_dimension(raw.sizing.columns, raw.sizing.max_columns),
+        prompt: raw.prompt.prompt,
+        show_command: resolve_toggle(raw.prompt.command, raw.prompt.no_command),
+        title: resolve_title(raw.title),
+        window_theme: raw.styling.window_theme,
+        window_mode: raw.styling.window_mode,
+        theme: raw.styling.theme,
+        background: raw.styling.background,
+        padding_pixels: raw.styling.padding,
+        show_shadow: resolve_toggle(raw.styling.shadow, raw.styling.no_shadow),
+        font: raw.styling.font,
+        font_size_pixels: raw.styling.font_size,
+        scale_factor: raw.styling.scale,
+        config_source: resolve_config_source(raw.config_discovery),
+    })))
+}
+
+fn ensure_non_empty(value: Option<&str>, flag_name: &str) -> Result<(), clap::Error> {
+    if let Some(text) = value
+        && text.trim().is_empty()
+    {
+        return Err(cli_error(
+            ErrorKind::ValueValidation,
+            format!("Option {flag_name} cannot be empty"),
+        ));
+    }
+
+    Ok(())
+}
+
+fn resolve_output_targets(args: OutputArgs) -> Result<OutputTargets, clap::Error> {
+    if args.output.is_none() && !args.clipboard {
+        return Err(cli_error(
+            ErrorKind::MissingRequiredArgument,
+            "At least one output target is required: pass --output <PATH> or --clipboard",
+        ));
+    }
+
+    let file = match args.output {
+        Some(path) => {
+            let Some(format) = args.format.or_else(|| infer_output_format(&path)) else {
+                return Err(cli_error(
+                    ErrorKind::ValueValidation,
+                    format!(
+                        "Cannot infer output format from `{}`. Use a `.png`/`.svg` extension or pass `--format png|svg`",
+                        path.display()
+                    ),
+                ));
+            };
+
+            Some(FileOutput { path, format })
+        }
+        None => None,
+    };
+
+    Ok(OutputTargets {
+        file,
+        clipboard: args.clipboard,
+    })
+}
+
+fn resolve_command(
+    execution: ExecutionArgs,
+    target_command: Vec<String>,
+) -> Result<CommandInvocation, clap::Error> {
+    let shell_flag = execution.shell;
+
+    if let Some(Some(shell_path)) = &shell_flag
+        && shell_path.as_os_str().is_empty()
+    {
+        return Err(cli_error(
+            ErrorKind::ValueValidation,
+            "Option --shell=<SHELL> requires a non-empty shell path",
+        ));
+    }
+
+    if target_command.is_empty() {
+        return Err(cli_error(
+            ErrorKind::MissingRequiredArgument,
+            "A target command is required (e.g. `snaptty -o out.png -- ls`)",
+        ));
+    }
+
+    if let Some(shell_override) = shell_flag {
+        let all_tokens_empty = target_command.iter().all(|token| token.trim().is_empty());
+        if all_tokens_empty {
+            return Err(cli_error(
+                ErrorKind::ValueValidation,
+                "Target command cannot be empty",
+            ));
+        }
+
+        let shell = shell_override.map_or(ShellProgram::Default, ShellProgram::Custom);
+
+        return Ok(CommandInvocation::Shell {
+            shell,
+            command_tokens: target_command,
+        });
+    }
+
+    let mut tokens = target_command.into_iter();
+    let program = tokens.next().unwrap_or_default();
+    if program.trim().is_empty() {
+        return Err(cli_error(
+            ErrorKind::ValueValidation,
+            "Target command cannot be empty",
+        ));
+    }
+
+    Ok(CommandInvocation::Direct {
+        program,
+        arguments: tokens.collect(),
+    })
+}
+
+fn resolve_title(args: TitleArgs) -> Option<TitleOverride> {
+    if args.no_title {
+        Some(TitleOverride::Hidden)
+    } else if let Some(explicit_title) = args.title {
+        Some(TitleOverride::Explicit(explicit_title))
+    } else if args.show_title {
+        Some(TitleOverride::Auto)
+    } else {
+        None
+    }
+}
+
+fn resolve_config_source(args: ConfigDiscoveryArgs) -> ConfigSource {
+    if args.no_config {
+        ConfigSource::Disabled
+    } else if let Some(path) = args.config {
+        ConfigSource::File(path)
+    } else {
+        ConfigSource::Default
+    }
+}
+
+const fn resolve_toggle(enable: bool, disable: bool) -> Option<bool> {
+    match (enable, disable) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    }
+}
+
+const fn resolve_dimension(
+    fixed: Option<NonZeroU16>,
+    max: Option<NonZeroU16>,
+) -> Option<DimensionConstraint> {
+    match (fixed, max) {
+        (Some(value), None) => Some(DimensionConstraint::Fixed(value)),
+        (None, Some(value)) => Some(DimensionConstraint::Max(value)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::{NonZeroU8, NonZeroU16};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use clap::error::ErrorKind;
+
+    use super::*;
+
+    fn parse_capture(arguments: &[&str]) -> CaptureOptions {
+        let mut command_line = vec!["snaptty"];
+        command_line.extend_from_slice(arguments);
+
+        let action = try_parse_from(command_line).expect("expected CLI arguments to parse");
+        match action {
+            Action::Capture(options) => *options,
+            Action::ListThemes | Action::ListWindowThemes => {
+                panic!("expected Capture action, got discovery action")
+            }
+        }
+    }
+
+    fn parse_err(arguments: &[&str]) -> clap::Error {
+        let mut command_line = vec!["snaptty"];
+        command_line.extend_from_slice(arguments);
+
+        try_parse_from(command_line).expect_err("expected CLI arguments to fail")
+    }
+
+    #[test]
+    fn clap_command_definition_is_valid() {
+        RawArgs::command().debug_assert();
+    }
+
+    #[test]
+    fn minimal_capture_leaves_unspecified_config_fields_as_none() {
+        let options = parse_capture(&["-o", "out.png", "--", "ls"]);
+
+        assert_eq!(
+            options.output,
+            OutputTargets {
+                file: Some(FileOutput {
+                    path: PathBuf::from("out.png"),
+                    format: OutputFormat::Png,
+                }),
+                clipboard: false,
+            }
+        );
+        assert_eq!(
+            options.command,
+            CommandInvocation::Direct {
+                program: String::from("ls"),
+                arguments: Vec::new(),
+            }
+        );
+        assert_eq!(options.timeout, None);
+        assert_eq!(options.ignore_exit_code, None);
+        assert_eq!(options.rows, None);
+        assert_eq!(options.columns, None);
+        assert_eq!(options.prompt, None);
+        assert_eq!(options.show_command, None);
+        assert_eq!(options.title, None);
+        assert_eq!(options.window_theme, None);
+        assert_eq!(options.window_mode, None);
+        assert_eq!(options.theme, None);
+        assert_eq!(options.background, None);
+        assert_eq!(options.padding_pixels, None);
+        assert_eq!(options.show_shadow, None);
+        assert_eq!(options.font, None);
+        assert_eq!(options.font_size_pixels, None);
+        assert_eq!(options.scale_factor, None);
+        assert_eq!(options.config_source, ConfigSource::Default);
+    }
+
+    #[test]
+    fn output_targets_support_file_clipboard_or_both() {
+        let clipboard_only = parse_capture(&["--clipboard", "--", "git", "status"]);
+        assert_eq!(
+            clipboard_only.output,
+            OutputTargets {
+                file: None,
+                clipboard: true,
+            }
+        );
+
+        let both = parse_capture(&["-o", "build.SVG", "-c", "--", "cargo", "test"]);
+        assert_eq!(
+            both.output,
+            OutputTargets {
+                file: Some(FileOutput {
+                    path: PathBuf::from("build.SVG"),
+                    format: OutputFormat::Svg,
+                }),
+                clipboard: true,
+            }
+        );
+
+        let uppercase_png = parse_capture(&["--output", "SHOT.PNG", "--", "echo", "hi"]);
+        assert_eq!(
+            uppercase_png.output.file.expect("file output").format,
+            OutputFormat::Png
+        );
+
+        let overridden = parse_capture(&["-o", "image.out", "--format", "svg", "--", "ls"]);
+        assert_eq!(
+            overridden.output.file.expect("file output").format,
+            OutputFormat::Svg
+        );
+
+        let missing_output = parse_err(&["--", "ls"]);
+        assert_eq!(missing_output.kind(), ErrorKind::MissingRequiredArgument);
+
+        let unknown_extension = parse_err(&["-o", "image.webp", "--", "ls"]);
+        assert_eq!(unknown_extension.kind(), ErrorKind::ValueValidation);
+
+        let format_without_output = parse_err(&["-c", "--format", "png", "--", "ls"]);
+        assert_eq!(
+            format_without_output.kind(),
+            ErrorKind::MissingRequiredArgument
+        );
+    }
+
+    #[test]
+    fn trailing_command_handles_with_and_without_double_dash() {
+        let with_separator = parse_capture(&["-o", "a.png", "--", "ls", "-la"]);
+        let without_separator = parse_capture(&["-o", "a.png", "ls", "-la"]);
+        assert_eq!(with_separator.command, without_separator.command);
+        assert_eq!(
+            without_separator.command,
+            CommandInvocation::Direct {
+                program: String::from("ls"),
+                arguments: vec![String::from("-la")],
+            }
+        );
+
+        let colliding_flag = parse_capture(&["-o", "a.png", "ls", "--output", "foo"]);
+        assert_eq!(
+            colliding_flag.command,
+            CommandInvocation::Direct {
+                program: String::from("ls"),
+                arguments: vec![String::from("--output"), String::from("foo")],
+            }
+        );
+
+        let leading_hyphen_with_separator = parse_capture(&["-o", "a.png", "--", "-echo"]);
+        assert_eq!(
+            leading_hyphen_with_separator.command,
+            CommandInvocation::Direct {
+                program: String::from("-echo"),
+                arguments: Vec::new(),
+            }
+        );
+
+        let unknown_snaptty_flag = parse_err(&["-o", "a.png", "--unknown", "ls"]);
+        assert_eq!(unknown_snaptty_flag.kind(), ErrorKind::UnknownArgument);
+
+        let missing_command = parse_err(&["-o", "a.png"]);
+        assert_eq!(missing_command.kind(), ErrorKind::MissingRequiredArgument);
+
+        let empty_program = parse_err(&["-o", "a.png", "--", "   "]);
+        assert_eq!(empty_program.kind(), ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn shell_flag_supports_default_and_equals_override() {
+        let default_shell = parse_capture(&["-o", "a.png", "--shell", "--", "echo hi | cat"]);
+        assert_eq!(
+            default_shell.command,
+            CommandInvocation::Shell {
+                shell: ShellProgram::Default,
+                command_tokens: vec![String::from("echo hi | cat")],
+            }
+        );
+
+        let shell_without_separator = parse_capture(&["-o", "a.png", "--shell", "ls", "-la"]);
+        assert_eq!(
+            shell_without_separator.command,
+            CommandInvocation::Shell {
+                shell: ShellProgram::Default,
+                command_tokens: vec![String::from("ls"), String::from("-la")],
+            }
+        );
+
+        let custom_shell = parse_capture(&["-o", "a.png", "--shell=/bin/zsh", "--", "echo hi"]);
+        assert_eq!(
+            custom_shell.command,
+            CommandInvocation::Shell {
+                shell: ShellProgram::Custom(PathBuf::from("/bin/zsh")),
+                command_tokens: vec![String::from("echo hi")],
+            }
+        );
+
+        let empty_shell = parse_err(&["-o", "a.png", "--shell=", "--", "ls"]);
+        assert_eq!(empty_shell.kind(), ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn sizing_flags_enforce_bounds_and_conflicts() {
+        let fixed = parse_capture(&["-o", "a.png", "--rows", "24", "--columns", "80", "--", "ls"]);
+        assert_eq!(
+            fixed.rows,
+            Some(DimensionConstraint::Fixed(NonZeroU16::new(24).expect("24")))
+        );
+        assert_eq!(
+            fixed.columns,
+            Some(DimensionConstraint::Fixed(NonZeroU16::new(80).expect("80")))
+        );
+
+        let bounded = parse_capture(&[
+            "-o",
+            "a.png",
+            "--max-rows",
+            "40",
+            "--max-columns",
+            "100",
+            "--",
+            "ls",
+        ]);
+        assert_eq!(
+            bounded.rows,
+            Some(DimensionConstraint::Max(NonZeroU16::new(40).expect("40")))
+        );
+        assert_eq!(
+            bounded.columns,
+            Some(DimensionConstraint::Max(NonZeroU16::new(100).expect("100")))
+        );
+
+        assert_eq!(
+            parse_err(&[
+                "-o",
+                "a.png",
+                "--rows",
+                "20",
+                "--max-rows",
+                "40",
+                "--",
+                "ls"
+            ])
+            .kind(),
+            ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            parse_err(&[
+                "-o",
+                "a.png",
+                "--columns",
+                "80",
+                "--max-columns",
+                "100",
+                "--",
+                "ls"
+            ])
+            .kind(),
+            ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            parse_err(&["-o", "a.png", "--rows", "0", "--", "ls"]).kind(),
+            ErrorKind::ValueValidation
+        );
+    }
+
+    #[test]
+    fn prompt_and_title_flags_support_bidirectional_overrides_and_conflicts() {
+        let enabled = parse_capture(&[
+            "-o",
+            "a.png",
+            "--prompt",
+            "> ",
+            "--command",
+            "--show-title",
+            "--title",
+            "Build",
+            "--",
+            "ls",
+        ]);
+        assert_eq!(enabled.prompt, Some(String::from("> ")));
+        assert_eq!(enabled.show_command, Some(true));
+        assert_eq!(
+            enabled.title,
+            Some(TitleOverride::Explicit(String::from("Build")))
+        );
+
+        let show_title_only = parse_capture(&["-o", "a.png", "--show-title", "--", "ls"]);
+        assert_eq!(show_title_only.title, Some(TitleOverride::Auto));
+
+        let hidden = parse_capture(&["-o", "a.png", "--no-command", "--no-title", "--", "ls"]);
+        assert_eq!(hidden.prompt, None);
+        assert_eq!(hidden.show_command, Some(false));
+        assert_eq!(hidden.title, Some(TitleOverride::Hidden));
+
+        assert_eq!(
+            parse_err(&["-o", "a.png", "--prompt", "$ ", "--no-command", "--", "ls"]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            parse_err(&["-o", "a.png", "--command", "--no-command", "--", "ls"]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            parse_err(&["-o", "a.png", "--title", "Hi", "--no-title", "--", "ls"]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            parse_err(&["-o", "a.png", "--show-title", "--no-title", "--", "ls"]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+    }
+
+    #[test]
+    fn styling_and_execution_flags_validate_values_and_toggles() {
+        let styled = parse_capture(&[
+            "-o",
+            "a.png",
+            "--window-theme",
+            "macos",
+            "--window-mode",
+            "dark",
+            "--theme",
+            "catppuccin-mocha",
+            "--background",
+            "linear-gradient(135deg, #667eea, #764ba2)",
+            "--padding",
+            "0",
+            "--no-shadow",
+            "--font",
+            "JetBrains Mono",
+            "--font-size",
+            "16",
+            "--scale",
+            "2",
+            "--ignore-exit-code",
+            "--",
+            "ls",
+        ]);
+
+        assert_eq!(styled.window_theme, Some(WindowTheme::Macos));
+        assert_eq!(styled.window_mode, Some(WindowMode::Dark));
+        assert_eq!(styled.theme, Some(String::from("catppuccin-mocha")));
+        assert_eq!(
+            styled.background,
+            Some(BackgroundSpec::LinearGradient(String::from(
+                "linear-gradient(135deg, #667eea, #764ba2)"
+            )))
+        );
+        assert_eq!(styled.padding_pixels, Some(0));
+        assert_eq!(styled.show_shadow, Some(false));
+        assert_eq!(styled.font, Some(String::from("JetBrains Mono")));
+        assert_eq!(styled.font_size_pixels, NonZeroU16::new(16));
+        assert_eq!(styled.scale_factor, NonZeroU8::new(2));
+        assert_eq!(styled.ignore_exit_code, Some(true));
+
+        let overrides = parse_capture(&[
+            "-o",
+            "a.png",
+            "--shadow",
+            "--no-ignore-exit-code",
+            "--",
+            "ls",
+        ]);
+        assert_eq!(overrides.show_shadow, Some(true));
+        assert_eq!(overrides.ignore_exit_code, Some(false));
+
+        assert_eq!(
+            parse_err(&["-o", "a.png", "--shadow", "--no-shadow", "--", "ls"]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            parse_err(&[
+                "-o",
+                "a.png",
+                "--ignore-exit-code",
+                "--no-ignore-exit-code",
+                "--",
+                "ls"
+            ])
+            .kind(),
+            ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            parse_err(&["-o", "a.png", "--theme", "", "--", "ls"]).kind(),
+            ErrorKind::ValueValidation
+        );
+        assert_eq!(
+            parse_err(&["-o", "a.png", "--font", "  ", "--", "ls"]).kind(),
+            ErrorKind::ValueValidation
+        );
+
+        for invalid_number in ["0", "-1", "1.5", "abc"] {
+            assert_eq!(
+                parse_err(&["-o", "a.png", "--font-size", invalid_number, "--", "ls"]).kind(),
+                ErrorKind::ValueValidation
+            );
+            assert_eq!(
+                parse_err(&["-o", "a.png", "--scale", invalid_number, "--", "ls"]).kind(),
+                ErrorKind::ValueValidation
+            );
+        }
+    }
+
+    #[test]
+    fn background_spec_parser_accepts_valid_and_rejects_invalid_specs() {
+        assert_eq!(
+            "TRANSPARENT"
+                .parse::<BackgroundSpec>()
+                .expect("transparent"),
+            BackgroundSpec::Transparent
+        );
+        assert_eq!(
+            "#abc".parse::<BackgroundSpec>().expect("short hex"),
+            BackgroundSpec::HexColor(String::from("#abc"))
+        );
+        assert_eq!(
+            "#1e1e2e".parse::<BackgroundSpec>().expect("hex"),
+            BackgroundSpec::HexColor(String::from("#1e1e2e"))
+        );
+        assert_eq!(
+            "#1e1e2eff".parse::<BackgroundSpec>().expect("hexa"),
+            BackgroundSpec::HexColor(String::from("#1e1e2eff"))
+        );
+        assert_eq!(
+            "LINEAR-GRADIENT(to right, #000, #fff)"
+                .parse::<BackgroundSpec>()
+                .expect("gradient"),
+            BackgroundSpec::LinearGradient(String::from("LINEAR-GRADIENT(to right, #000, #fff)"))
+        );
+
+        for invalid in ["", "#12", "#12345", "#zzzzzz", "linear-gradient()", "red"] {
+            assert!(
+                invalid.parse::<BackgroundSpec>().is_err(),
+                "expected `{invalid}` to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn timeout_parser_accepts_valid_durations_and_rejects_invalid_ones() {
+        assert_eq!(
+            "0".parse::<TimeoutSetting>().expect("zero"),
+            TimeoutSetting::Disabled
+        );
+        assert_eq!(
+            "0s".parse::<TimeoutSetting>().expect("zero seconds"),
+            TimeoutSetting::Disabled
+        );
+        assert_eq!(
+            "0ms".parse::<TimeoutSetting>().expect("zero millis"),
+            TimeoutSetting::Disabled
+        );
+        assert_eq!(
+            "500ms".parse::<TimeoutSetting>().expect("millis"),
+            TimeoutSetting::Limited(Duration::from_millis(500))
+        );
+        assert_eq!(
+            "30s".parse::<TimeoutSetting>().expect("seconds"),
+            TimeoutSetting::Limited(Duration::from_secs(30))
+        );
+        assert_eq!(
+            "2m".parse::<TimeoutSetting>().expect("minutes"),
+            TimeoutSetting::Limited(Duration::from_secs(120))
+        );
+        assert_eq!(
+            "1h".parse::<TimeoutSetting>().expect("hours"),
+            TimeoutSetting::Limited(Duration::from_secs(3600))
+        );
+        assert_eq!(
+            "1m30s".parse::<TimeoutSetting>().expect("compound"),
+            TimeoutSetting::Limited(Duration::from_secs(90))
+        );
+        assert_eq!(
+            "1.5s".parse::<TimeoutSetting>().expect("fractional"),
+            TimeoutSetting::Limited(Duration::from_millis(1500))
+        );
+
+        for invalid in ["", "30", "-5s", "5x", "99999999999999999999h"] {
+            assert!(
+                invalid.parse::<TimeoutSetting>().is_err(),
+                "expected `{invalid}` to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn config_and_discovery_flags_handle_exclusivity_and_conflicts() {
+        let custom_config = parse_capture(&["-o", "a.png", "--config", "custom.toml", "--", "ls"]);
+        assert_eq!(
+            custom_config.config_source,
+            ConfigSource::File(PathBuf::from("custom.toml"))
+        );
+
+        let no_config = parse_capture(&["-o", "a.png", "--no-config", "--", "ls"]);
+        assert_eq!(no_config.config_source, ConfigSource::Disabled);
+
+        assert_eq!(
+            parse_err(&[
+                "-o",
+                "a.png",
+                "--config",
+                "custom.toml",
+                "--no-config",
+                "--",
+                "ls"
+            ])
+            .kind(),
+            ErrorKind::ArgumentConflict
+        );
+
+        assert_eq!(
+            try_parse_from(["snaptty", "--list-themes"]).expect("list themes"),
+            Action::ListThemes
+        );
+        assert_eq!(
+            try_parse_from(["snaptty", "--list-window-themes"]).expect("list window themes"),
+            Action::ListWindowThemes
+        );
+
+        assert_eq!(
+            parse_err(&["--list-themes", "--list-window-themes"]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            parse_err(&["--list-themes", "-o", "a.png"]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+    }
+}
