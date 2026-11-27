@@ -6,7 +6,10 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+directories = "6.0.0"
 humantime = "2.4.0"
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }
@@ -16,3 +19,7 @@ unwrap_used = "deny"
 # Suppressions must be #[expect(..., reason = "...")], never #[allow].
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+
+[dev-dependencies]
+indoc = "2.0.8"
+tempfile = "3.27.0"

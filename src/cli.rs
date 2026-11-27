@@ -8,11 +8,11 @@ use std::num::NonZeroU16;
 use clap::error::ErrorKind;
 use clap::{CommandFactory as _, Parser as _};
 
-use args::{ConfigDiscoveryArgs, ExecutionArgs, OutputArgs, RawArgs, TitleArgs};
+use args::{ConfigDiscoveryArgs, ExecutionArgs, OutputArgs, PromptArgs, RawArgs, TitleArgs};
 pub use types::{
     Action, BackgroundSpec, CaptureOptions, CommandInvocation, ConfigSource, DimensionConstraint,
-    FileOutput, OutputFormat, OutputTargets, ShellProgram, TimeoutSetting, TitleOverride,
-    WindowMode, WindowTheme, infer_output_format,
+    FileOutput, OutputFormat, OutputTargets, PromptOverride, ShellProgram, TimeoutSetting,
+    TitleOverride, WindowMode, WindowTheme, infer_output_format,
 };
 
 /// Parses process command-line arguments into a validated [`Action`], exiting on failure.
@@ -70,8 +70,7 @@ fn validate(raw: RawArgs) -> Result<Action, clap::Error> {
         ignore_exit_code,
         rows: resolve_dimension(raw.sizing.rows, raw.sizing.max_rows),
         columns: resolve_dimension(raw.sizing.columns, raw.sizing.max_columns),
-        prompt: raw.prompt.prompt,
-        show_command: resolve_toggle(raw.prompt.command, raw.prompt.no_command),
+        prompt: resolve_prompt(raw.prompt),
         title: resolve_title(raw.title),
         window_theme: raw.styling.window_theme,
         window_mode: raw.styling.window_mode,
@@ -184,16 +183,26 @@ fn resolve_command(
     })
 }
 
+fn resolve_prompt(args: PromptArgs) -> Option<PromptOverride> {
+    if args.no_prompt {
+        return Some(PromptOverride::Hidden);
+    }
+
+    args.prompt.map(|prompt_value| {
+        prompt_value.map_or(
+            PromptOverride::DefaultPrefix,
+            PromptOverride::ExplicitPrefix,
+        )
+    })
+}
+
 fn resolve_title(args: TitleArgs) -> Option<TitleOverride> {
     if args.no_title {
-        Some(TitleOverride::Hidden)
-    } else if let Some(explicit_title) = args.title {
-        Some(TitleOverride::Explicit(explicit_title))
-    } else if args.show_title {
-        Some(TitleOverride::Auto)
-    } else {
-        None
+        return Some(TitleOverride::Hidden);
     }
+
+    args.title
+        .map(|title_value| title_value.map_or(TitleOverride::Auto, TitleOverride::Explicit))
 }
 
 fn resolve_config_source(args: ConfigDiscoveryArgs) -> ConfigSource {
@@ -286,7 +295,6 @@ mod tests {
         assert_eq!(options.rows, None);
         assert_eq!(options.columns, None);
         assert_eq!(options.prompt, None);
-        assert_eq!(options.show_command, None);
         assert_eq!(options.title, None);
         assert_eq!(options.window_theme, None);
         assert_eq!(options.window_mode, None);
@@ -489,47 +497,58 @@ mod tests {
 
     #[test]
     fn prompt_and_title_flags_support_bidirectional_overrides_and_conflicts() {
-        let enabled = parse_capture(&[
-            "-o",
-            "a.png",
-            "--prompt",
-            "> ",
-            "--command",
-            "--show-title",
-            "--title",
-            "Build",
-            "--",
-            "ls",
-        ]);
-        assert_eq!(enabled.prompt, Some(String::from("> ")));
-        assert_eq!(enabled.show_command, Some(true));
+        let explicit = parse_capture(&["-o", "a.png", "--prompt=> ", "--title=Build", "--", "ls"]);
         assert_eq!(
-            enabled.title,
+            explicit.prompt,
+            Some(PromptOverride::ExplicitPrefix(String::from("> ")))
+        );
+        assert_eq!(
+            explicit.title,
             Some(TitleOverride::Explicit(String::from("Build")))
         );
 
-        let show_title_only = parse_capture(&["-o", "a.png", "--show-title", "--", "ls"]);
-        assert_eq!(show_title_only.title, Some(TitleOverride::Auto));
+        let empty_prompt = parse_capture(&["-o", "a.png", "--prompt=", "--", "ls"]);
+        assert_eq!(
+            empty_prompt.prompt,
+            Some(PromptOverride::ExplicitPrefix(String::new()))
+        );
 
-        let hidden = parse_capture(&["-o", "a.png", "--no-command", "--no-title", "--", "ls"]);
-        assert_eq!(hidden.prompt, None);
-        assert_eq!(hidden.show_command, Some(false));
+        let default_prompt_and_auto_title =
+            parse_capture(&["-o", "a.png", "--prompt", "--title", "ls", "-la"]);
+        assert_eq!(
+            default_prompt_and_auto_title.prompt,
+            Some(PromptOverride::DefaultPrefix)
+        );
+        assert_eq!(
+            default_prompt_and_auto_title.title,
+            Some(TitleOverride::Auto)
+        );
+        assert_eq!(
+            default_prompt_and_auto_title.command,
+            CommandInvocation::Direct {
+                program: String::from("ls"),
+                arguments: vec![String::from("-la")],
+            }
+        );
+
+        let hidden = parse_capture(&["-o", "a.png", "--no-prompt", "--no-title", "--", "ls"]);
+        assert_eq!(hidden.prompt, Some(PromptOverride::Hidden));
         assert_eq!(hidden.title, Some(TitleOverride::Hidden));
 
         assert_eq!(
-            parse_err(&["-o", "a.png", "--prompt", "$ ", "--no-command", "--", "ls"]).kind(),
+            parse_err(&["-o", "a.png", "--prompt", "--no-prompt", "--", "ls"]).kind(),
             ErrorKind::ArgumentConflict
         );
         assert_eq!(
-            parse_err(&["-o", "a.png", "--command", "--no-command", "--", "ls"]).kind(),
+            parse_err(&["-o", "a.png", "--prompt=> ", "--no-prompt", "--", "ls"]).kind(),
             ErrorKind::ArgumentConflict
         );
         assert_eq!(
-            parse_err(&["-o", "a.png", "--title", "Hi", "--no-title", "--", "ls"]).kind(),
+            parse_err(&["-o", "a.png", "--title", "--no-title", "--", "ls"]).kind(),
             ErrorKind::ArgumentConflict
         );
         assert_eq!(
-            parse_err(&["-o", "a.png", "--show-title", "--no-title", "--", "ls"]).kind(),
+            parse_err(&["-o", "a.png", "--title=Hi", "--no-title", "--", "ls"]).kind(),
             ErrorKind::ArgumentConflict
         );
     }

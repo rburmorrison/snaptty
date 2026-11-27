@@ -99,10 +99,8 @@ snaptty -o build.svg -c -- cargo test
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--prompt <TEXT>` | `"$ "` | Prefix rendered before the displayed command on the synthetic prompt line. |
-| `--command` / `--no-command` | on | Show or hide the synthetic command prompt line (`--command` overrides `config.toml`). |
-| `--title <TEXT>` | auto | Explicit window title. Overrides automatic title derivation. |
-| `--show-title` / `--no-title` | on | Show or hide the window title text (`--show-title` overrides `config.toml`; keeps window chrome unless a borderless theme is chosen). |
+| `--prompt[=<TEXT>]` / `--no-prompt` | on (`"$ "`) | Show or hide the synthetic command prompt line above output. Passing `--prompt` enables it with the configured/default prefix; `--prompt=<TEXT>` sets a custom prefix. |
+| `--title[=<TEXT>]` / `--no-title` | on (`auto`) | Show or hide the window title text. Passing `--title` enables automatic title resolution; `--title=<TEXT>` sets an explicit title. (`--no-title` keeps window chrome unless a borderless theme is chosen.) |
 
 **Automatic title resolution**:
 1. Explicit `--title <TEXT>` (highest precedence).
@@ -175,7 +173,7 @@ On startup (unless `--no-config` or an explicit `--config` path is passed), if `
 
 # Prompt and title display
 # prompt = "$ "
-# show_command = true
+# show_prompt = true
 # show_title = true
 
 # Typography and canvas styling
@@ -316,8 +314,8 @@ In keeping with the repository's core architectural guideline—**pure logic ove
 Track implementation progress by updating these checklists as milestones are completed.
 
 ### Milestone 1 — Core Pipeline & MVP
-- [x] CLI argument parsing (`clap`) defining the full v1 CLI surface (`--output`, `--format`, `--clipboard`, `--shell`, `--timeout`, `--ignore-exit-code`, `--rows`, `--columns`, `--max-rows`, `--max-columns`, `--prompt`, `--command`/`--no-command`, `--title`, `--show-title`/`--no-title`, `--theme`, `--window-theme`, `--window-mode`, `--background`, `--padding`, `--shadow`/`--no-shadow`, `--font`, `--font-size`, `--scale`, `--config`, `--no-config`, `--list-themes`, `--list-window-themes`).
-- [ ] First-run auto-generated commented `config.toml` and config merging.
+- [x] CLI argument parsing (`clap`) defining the full v1 CLI surface (`--output`, `--format`, `--clipboard`, `--shell`, `--timeout`, `--ignore-exit-code`, `--rows`, `--columns`, `--max-rows`, `--max-columns`, `--prompt`/`--no-prompt`, `--title`/`--no-title`, `--theme`, `--window-theme`, `--window-mode`, `--background`, `--padding`, `--shadow`/`--no-shadow`, `--font`, `--font-size`, `--scale`, `--config`, `--no-config`, `--list-themes`, `--list-window-themes`).
+- [x] First-run auto-generated commented `config.toml` and config merging.
 - [ ] Cross-platform PTY execution (`portable-pty`), EOF on stdin, non-zero exit code preservation, and `--timeout`.
 - [ ] Pure VT100/ANSI screen extraction, adaptive shrinking / static sizing, and top-down truncation with indicator.
 - [ ] Kitty `.conf` parser + bundled default dark and light themes + automatic luminance detection.

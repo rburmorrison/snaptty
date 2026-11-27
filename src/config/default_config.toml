@@ -1,0 +1,33 @@
+# snaptty configuration file
+# Uncomment and edit any setting below to override the built-in default.
+# CLI flags always take precedence over values set here.
+
+# Color theme name (bundled or discovered Kitty .conf) or path to a .conf file
+# theme = "catppuccin-mocha"
+
+# Window chrome theme: "generic", "macos", "windows", "linux"
+# window_theme = "generic"
+
+# Window chrome variant: "auto" (matches theme luminance), "light", "dark"
+# window_mode = "auto"
+
+# Default auto-shrinking bounds (use --rows / --columns on the CLI for fixed sizes)
+# max_rows = 40
+# max_columns = 100
+
+# Prompt and title display
+# prompt = "$ "
+# show_prompt = true
+# show_title = true
+
+# Typography and canvas styling
+# font = "JetBrains Mono"
+# font_size = 14
+# scale = 2
+# background = "transparent"
+# padding = 24
+# shadow = true
+
+# Command execution safety
+# timeout = "30s"
+# ignore_exit_code = false

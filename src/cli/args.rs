@@ -121,32 +121,44 @@ pub(super) struct SizingArgs {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Prompt & Title")]
 pub(super) struct PromptArgs {
-    /// Prefix rendered before the displayed command on the synthetic prompt line
-    #[arg(long, value_name = "TEXT", conflicts_with = "no_command")]
-    pub(super) prompt: Option<String>,
-
-    /// Show the synthetic command prompt line (overrides config.toml)
-    #[arg(long, conflicts_with = "no_command")]
-    pub(super) command: bool,
+    /// Show the synthetic command prompt line (use `--prompt=<TEXT>` to set the prefix)
+    #[expect(
+        clippy::option_option,
+        reason = "clap derive uses Option<Option<T>> to distinguish omitted, --prompt, and --prompt=<TEXT>"
+    )]
+    #[arg(
+        long,
+        value_name = "TEXT",
+        num_args = 0..=1,
+        require_equals = true,
+        conflicts_with = "no_prompt"
+    )]
+    pub(super) prompt: Option<Option<String>>,
 
     /// Hide the synthetic command prompt line
-    #[arg(long, conflicts_with_all = ["command", "prompt"])]
-    pub(super) no_command: bool,
+    #[arg(long, conflicts_with = "prompt")]
+    pub(super) no_prompt: bool,
 }
 
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Prompt & Title")]
 pub(super) struct TitleArgs {
-    /// Explicit window title overriding automatic resolution
-    #[arg(long, value_name = "TEXT", conflicts_with = "no_title")]
-    pub(super) title: Option<String>,
-
-    /// Show the window title text (overrides config.toml)
-    #[arg(long, conflicts_with = "no_title")]
-    pub(super) show_title: bool,
+    /// Show the window title text (use `--title=<TEXT>` for an explicit title)
+    #[expect(
+        clippy::option_option,
+        reason = "clap derive uses Option<Option<T>> to distinguish omitted, --title, and --title=<TEXT>"
+    )]
+    #[arg(
+        long,
+        value_name = "TEXT",
+        num_args = 0..=1,
+        require_equals = true,
+        conflicts_with = "no_title"
+    )]
+    pub(super) title: Option<Option<String>>,
 
     /// Hide the window title text
-    #[arg(long, conflicts_with_all = ["title", "show_title"])]
+    #[arg(long, conflicts_with = "title")]
     pub(super) no_title: bool,
 }
 

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use clap::ValueEnum;
+use serde::Deserialize;
 
 /// Supported rendered output file formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -16,7 +17,8 @@ pub enum OutputFormat {
 }
 
 /// Built-in window chrome frame styles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum WindowTheme {
     /// Clean, platform-neutral window frame.
     Generic,
@@ -29,7 +31,8 @@ pub enum WindowTheme {
 }
 
 /// Window chrome color mode selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum WindowMode {
     /// Derive light or dark chrome from the color theme background luminance.
     Auto,
@@ -69,6 +72,16 @@ impl FromStr for TimeoutSetting {
         } else {
             Ok(Self::Limited(duration))
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for TimeoutSetting {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_str(&raw).map_err(serde::de::Error::custom)
     }
 }
 
@@ -127,6 +140,16 @@ impl FromStr for BackgroundSpec {
     }
 }
 
+impl<'de> Deserialize<'de> for BackgroundSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_str(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
 fn strip_ascii_prefix_and_suffix<'a>(
     value: &'a str,
     prefix: &str,
@@ -148,6 +171,17 @@ pub enum DimensionConstraint {
     Fixed(NonZeroU16),
     /// Maximum row or column count when auto-shrinking.
     Max(NonZeroU16),
+}
+
+/// CLI override for the synthetic command prompt line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptOverride {
+    /// Hide the synthetic command prompt line.
+    Hidden,
+    /// Show the synthetic command prompt line using the configured or default prefix.
+    DefaultPrefix,
+    /// Show the synthetic command prompt line with an explicit prefix.
+    ExplicitPrefix(String),
 }
 
 /// CLI override for window title visibility and text.
@@ -233,10 +267,8 @@ pub struct CaptureOptions {
     pub rows: Option<DimensionConstraint>,
     /// Fixed or bounded column count override.
     pub columns: Option<DimensionConstraint>,
-    /// Custom prefix rendered before the displayed command.
-    pub prompt: Option<String>,
-    /// Whether to display the synthetic command prompt line.
-    pub show_command: Option<bool>,
+    /// Synthetic command prompt line override.
+    pub prompt: Option<PromptOverride>,
     /// Window title override.
     pub title: Option<TitleOverride>,
     /// Window chrome frame theme override.
