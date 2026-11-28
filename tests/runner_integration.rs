@@ -256,12 +256,16 @@ fn runner_returns_clear_error_for_missing_executable() {
 }
 
 #[test]
-fn cli_binary_streams_output_and_propagates_or_ignores_exit_codes() {
+fn cli_binary_writes_screenshots_and_propagates_or_ignores_exit_codes() {
+    let temp_dir = tempfile::tempdir().expect("create temp dir");
+    let svg_path = temp_dir.path().join("failing.svg");
+    let png_path = temp_dir.path().join("ignored.png");
+
     let failing = Command::new(snaptty_bin())
         .args([
             "--no-config",
             "-o",
-            "out.png",
+            svg_path.to_str().expect("utf-8 svg path"),
             "--",
             "sh",
             "-c",
@@ -272,8 +276,8 @@ fn cli_binary_streams_output_and_propagates_or_ignores_exit_codes() {
 
     assert_eq!(failing.status.code(), Some(42));
     assert!(
-        String::from_utf8_lossy(&failing.stdout).contains("failing-output"),
-        "expected stdout on non-zero exit, got {:?}",
+        failing.stdout.is_empty(),
+        "expected quiet stdout on capture, got {:?}",
         String::from_utf8_lossy(&failing.stdout)
     );
     assert!(
@@ -281,12 +285,17 @@ fn cli_binary_streams_output_and_propagates_or_ignores_exit_codes() {
         "expected empty stderr on child exit propagation, got {:?}",
         String::from_utf8_lossy(&failing.stderr)
     );
+    let svg_content = std::fs::read_to_string(&svg_path).expect("failing svg should be written");
+    assert!(
+        svg_content.contains("failing-output"),
+        "expected failing output in SVG, got {svg_content}"
+    );
 
     let ignored = Command::new(snaptty_bin())
         .args([
             "--no-config",
             "-o",
-            "out.png",
+            png_path.to_str().expect("utf-8 png path"),
             "--ignore-exit-code",
             "--",
             "sh",
@@ -297,10 +306,10 @@ fn cli_binary_streams_output_and_propagates_or_ignores_exit_codes() {
         .expect("run snaptty binary with --ignore-exit-code");
 
     assert_eq!(ignored.status.code(), Some(0));
-    assert!(
-        String::from_utf8_lossy(&ignored.stdout).contains("ignored-output"),
-        "expected stdout with --ignore-exit-code"
-    );
+    assert_eq!(ignored.stdout, b"");
+    let png_bytes = std::fs::read(&png_path).expect("ignored png should be written");
+    assert!(png_bytes.len() > 24);
+    assert_eq!(&png_bytes[..8], b"\x89PNG\r\n\x1a\n");
 }
 
 #[test]

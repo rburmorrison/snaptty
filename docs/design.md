@@ -321,10 +321,10 @@ Track implementation progress by updating these checklists as milestones are com
 - [x] CLI argument parsing (`clap`) defining the full v1 CLI surface (`--output`, `--format`, `--clipboard`, `--shell`, `--timeout`, `--ignore-exit-code`, `--rows`, `--columns`, `--max-rows`, `--max-columns`, `--prompt`/`--no-prompt`, `--title`/`--no-title`, `--theme`, `--window-theme`, `--window-mode`, `--background`, `--padding`, `--shadow`/`--no-shadow`, `--font`, `--font-size`, `--scale`, `--config`, `--no-config`, `--list-themes`, `--list-window-themes`).
 - [x] First-run auto-generated commented `config.toml` and config merging.
 - [x] Cross-platform PTY execution (`portable-pty`), EOF on stdin, non-zero exit code preservation, and `--timeout`.
-- [ ] Pure VT100/ANSI screen extraction, adaptive shrinking / static sizing, and top-down truncation with indicator.
+- [x] Pure VT100/ANSI screen extraction, adaptive shrinking / static sizing, and top-down truncation with indicator.
 - [x] Kitty `.conf` parser + bundled default dark and light themes + automatic luminance detection.
 - [x] `generic` window theme (light and dark variants).
-- [ ] Pure SVG builder + `resvg` PNG rasterizer with bundled JetBrains Mono font.
+- [x] Pure SVG builder + `resvg` PNG rasterizer with bundled JetBrains Mono font.
 
 ### Milestone 2 — Clipboard & Shell Execution
 - [ ] `--clipboard` support across macOS, Windows, Linux (X11 & Wayland with persistence), and WSL (Windows primary clipboard bridge).
@@ -335,7 +335,7 @@ Track implementation progress by updating these checklists as milestones are com
 - [ ] `macos`, `windows` (Windows Terminal), and `linux` (GNOME/Adwaita) window themes, each with light and dark variants.
 - [ ] Curated pack of popular bundled Kitty themes (e.g., Catppuccin, Tokyo Night, Dracula, Gruvbox, Nord, Solarized, One Dark/Light) (`~/.config/kitty/themes` discovery implemented).
 - [ ] Vector primitives for Unicode box-drawing and block characters (`U+2500`–`U+259F`).
-- [ ] `--background` solid colors and gradients, `--padding`, `--no-shadow` *(pure parsing, CSS gradient geometry, canvas layout, and `--no-background` implemented; SVG/PNG painting pending `render` module)*.
+- [x] `--background` solid colors and gradients, `--padding`, `--no-shadow`.
 - [x] `--list-themes` and `--list-window-themes` discovery commands.
 
 ### Milestone 4 — Future Enhancements (Post-v1)
