@@ -8,17 +8,41 @@ use resvg::usvg::{Options, Tree};
 use super::fonts::LoadedFonts;
 use super::types::RenderedSvg;
 
-/// Rasterizes a [`RenderedSvg`] into PNG bytes at `scale_factor` using `resvg` and `fonts`.
+/// Selects which pixel buffers [`rasterize_image`] returns alongside encoded PNG bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PixelOutput {
+    /// Return encoded PNG bytes only (skip RGBA demultiplication).
+    PngOnly,
+    /// Return both encoded PNG bytes and non-premultiplied RGBA8 pixels.
+    PngAndStraightRgba,
+}
+
+/// Rasterized PNG bytes paired with physical dimensions and optional straight RGBA8 pixels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RasterizedImage {
+    /// Encoded PNG file bytes.
+    pub png_bytes: Vec<u8>,
+    /// Image width in physical pixels.
+    pub width_pixels: u32,
+    /// Image height in physical pixels.
+    pub height_pixels: u32,
+    /// Non-premultiplied RGBA8 pixel buffer (`width_pixels * height_pixels * 4` bytes), populated
+    /// only when [`PixelOutput::PngAndStraightRgba`] is requested.
+    pub straight_rgba_bytes: Option<Vec<u8>>,
+}
+
+/// Rasterizes a [`RenderedSvg`] into PNG bytes and optional straight RGBA8 pixels at `scale_factor`.
 ///
 /// # Errors
 ///
 /// Returns an error if the SVG document fails to parse, has invalid dimensions, exceeds
 /// allocation limits, or fails PNG encoding.
-pub fn rasterize_png(
+pub fn rasterize_image(
     svg: &RenderedSvg,
     fonts: &LoadedFonts,
     scale_factor: NonZeroU8,
-) -> anyhow::Result<Vec<u8>> {
+    pixel_output: PixelOutput,
+) -> anyhow::Result<RasterizedImage> {
     let options = Options {
         font_family: fonts.font_stack.primary_family().to_owned(),
         fontdb: Arc::clone(&fonts.database),
@@ -45,9 +69,51 @@ pub fn rasterize_png(
         &mut pixmap.as_mut(),
     );
 
-    pixmap
+    let png_bytes = pixmap
         .encode_png()
-        .context("Failed to encode rasterized image as PNG")
+        .context("Failed to encode rasterized image as PNG")?;
+    let straight_rgba_bytes = match pixel_output {
+        PixelOutput::PngOnly => None,
+        PixelOutput::PngAndStraightRgba => Some(demultiply_rgba_pixels(&pixmap)),
+    };
+
+    Ok(RasterizedImage {
+        png_bytes,
+        width_pixels: pixel_width,
+        height_pixels: pixel_height,
+        straight_rgba_bytes,
+    })
+}
+
+/// Rasterizes a [`RenderedSvg`] into PNG bytes at `scale_factor` using `resvg` and `fonts`.
+///
+/// # Errors
+///
+/// Returns an error if the SVG document fails to parse, has invalid dimensions, exceeds
+/// allocation limits, or fails PNG encoding.
+pub fn rasterize_png(
+    svg: &RenderedSvg,
+    fonts: &LoadedFonts,
+    scale_factor: NonZeroU8,
+) -> anyhow::Result<Vec<u8>> {
+    rasterize_image(svg, fonts, scale_factor, PixelOutput::PngOnly).map(|image| image.png_bytes)
+}
+
+fn demultiply_rgba_pixels(pixmap: &Pixmap) -> Vec<u8> {
+    let pixels = pixmap.pixels();
+    let mut straight_bytes = Vec::with_capacity(pixels.len() * 4);
+
+    for pixel in pixels {
+        let straight = pixel.demultiply();
+        straight_bytes.extend_from_slice(&[
+            straight.red(),
+            straight.green(),
+            straight.blue(),
+            straight.alpha(),
+        ]);
+    }
+
+    straight_bytes
 }
 
 fn positive_pixel_dimension(scaled: f32) -> anyhow::Result<u32> {
@@ -151,5 +217,83 @@ mod tests {
 
         assert_eq!(width_2x, width_1x * 2);
         assert_eq!(height_2x, height_1x * 2);
+    }
+
+    #[test]
+    fn rasterize_image_produces_matching_dimensions_and_straight_rgba_pixels() {
+        let fonts = load_font_database("JetBrains Mono").expect("bundled fonts load");
+        let theme = load_theme("default-dark").expect("bundled theme loads");
+        let chrome = resolve_window_chrome(WindowTheme::Generic, WindowMode::Auto, &theme.palette)
+            .expect("chrome resolves");
+        let canvas = resolve_canvas_style(&BackgroundSpec::Transparent, 16, true, &chrome);
+
+        let doc = TerminalDocument {
+            columns: 8,
+            prompt_rows: Vec::new(),
+            output_rows: vec![TerminalRow {
+                cells: vec![PositionedCell {
+                    column: 0,
+                    width_columns: 1,
+                    text: String::from("A"),
+                    style: CellStyle::default(),
+                }],
+            }],
+            truncated_row_count: 0,
+            title: Some(String::from("rgba")),
+        };
+
+        let metrics =
+            CellMetrics::from_font_size_pixels(NonZeroU16::new(14).expect("14 is non-zero"));
+        let svg = build_svg(
+            &doc,
+            &theme.palette,
+            &chrome,
+            &canvas,
+            metrics,
+            &fonts.font_stack,
+        );
+
+        let scale_1 = NonZeroU8::new(1).expect("1 is non-zero");
+        let png_only = super::rasterize_image(&svg, &fonts, scale_1, super::PixelOutput::PngOnly)
+            .expect("png-only rasterizes");
+        assert!(png_only.straight_rgba_bytes.is_none());
+
+        let image = super::rasterize_image(
+            &svg,
+            &fonts,
+            scale_1,
+            super::PixelOutput::PngAndStraightRgba,
+        )
+        .expect("image rasterizes");
+        assert_eq!(&image.png_bytes[..8], b"\x89PNG\r\n\x1a\n");
+
+        let expected_width =
+            u32::from_be_bytes(image.png_bytes[16..20].try_into().expect("4 bytes"));
+        let expected_height =
+            u32::from_be_bytes(image.png_bytes[20..24].try_into().expect("4 bytes"));
+        assert_eq!(image.width_pixels, expected_width);
+        assert_eq!(image.height_pixels, expected_height);
+        let straight_rgba = image
+            .straight_rgba_bytes
+            .as_deref()
+            .expect("straight RGBA requested");
+        assert_eq!(
+            straight_rgba.len(),
+            usize::try_from(image.width_pixels).expect("u32 fits usize")
+                * usize::try_from(image.height_pixels).expect("u32 fits usize")
+                * 4
+        );
+
+        // Transparent corner pixel (0, 0) stays transparent (0, 0, 0, 0).
+        assert_eq!(&straight_rgba[..4], &[0, 0, 0, 0]);
+        // Drop shadow pixels are semi-transparent black; unpremultiplied alpha should be > 0 and < 255.
+        assert!(
+            straight_rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|rgba| rgba[3] > 0 && rgba[3] < 255),
+            "expected semi-transparent drop-shadow pixels in straight RGBA buffer"
+        );
     }
 }

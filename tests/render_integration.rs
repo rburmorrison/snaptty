@@ -131,7 +131,7 @@ fn cli_renders_png_with_hidpi_scaling_and_visible_nerd_font_glyphs() {
 }
 
 #[test]
-fn cli_reports_clear_errors_for_missing_font_and_unimplemented_clipboard() {
+fn cli_reports_clear_error_for_missing_font() {
     let temp_dir = tempfile::tempdir().expect("create temp dir");
     let out_path = temp_dir.path().join("unused.png");
 
@@ -155,15 +155,4 @@ fn cli_reports_clear_errors_for_missing_font_and_unimplemented_clipboard() {
         String::from_utf8_lossy(&missing_font.stderr)
     );
     assert!(!out_path.exists());
-
-    let clipboard = Command::new(snaptty_bin())
-        .args(["--no-config", "--clipboard", "--", "echo", "hi"])
-        .output()
-        .expect("run snaptty with --clipboard");
-    assert_ne!(clipboard.status.code(), Some(0));
-    assert!(
-        String::from_utf8_lossy(&clipboard.stderr).contains("Clipboard output"),
-        "unexpected stderr: {:?}",
-        String::from_utf8_lossy(&clipboard.stderr)
-    );
 }

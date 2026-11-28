@@ -2,6 +2,8 @@
 pub mod background;
 /// Command-line interface parsing and validation.
 pub mod cli;
+/// Cross-platform PNG clipboard backend resolution and image copy.
+pub mod clipboard;
 /// Configuration file loading, bootstrapping, and precedence merging.
 pub mod config;
 /// Pure SVG builder, bundled font loading, and `resvg` PNG rasterization.
@@ -50,9 +52,11 @@ fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
     let file_config = config::load_config(&options.config_source)?;
     let resolved = config::resolve_config(options, file_config);
 
-    if resolved.output.clipboard {
-        anyhow::bail!("Clipboard output (`--clipboard`) is not implemented yet");
-    }
+    let clipboard_backend = if resolved.output.clipboard {
+        Some(clipboard::resolve_system_backend()?)
+    } else {
+        None
+    };
 
     let loaded_theme = theme::load_theme(&resolved.styling.theme)?;
     let window_chrome = window::resolve_window_chrome(
@@ -82,36 +86,77 @@ fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
         &loaded_fonts.font_stack,
     );
 
+    let needs_png = clipboard_backend.is_some()
+        || resolved
+            .output
+            .file
+            .as_ref()
+            .is_some_and(|file| file.format == OutputFormat::Png);
+    let pixel_output = if matches!(
+        clipboard_backend,
+        Some(clipboard::ClipboardBackend::WindowsNative)
+    ) {
+        render::PixelOutput::PngAndStraightRgba
+    } else {
+        render::PixelOutput::PngOnly
+    };
+    let rasterized = needs_png
+        .then(|| {
+            render::rasterize_image(
+                &rendered_svg,
+                &loaded_fonts,
+                resolved.styling.scale_factor,
+                pixel_output,
+            )
+        })
+        .transpose()?;
+
     if let Some(file_output) = &resolved.output.file {
         let output_bytes = match file_output.format {
-            OutputFormat::Svg => rendered_svg.xml.into_bytes(),
-            OutputFormat::Png => {
-                render::rasterize_png(&rendered_svg, &loaded_fonts, resolved.styling.scale_factor)?
-            }
+            OutputFormat::Svg => rendered_svg.xml.as_bytes(),
+            OutputFormat::Png => rasterized
+                .as_ref()
+                .context("Internal error: PNG output requested without rasterized image")?
+                .png_bytes
+                .as_slice(),
         };
 
-        if let Some(parent) = file_output
-            .path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-        {
-            fs::create_dir_all(parent).with_context(|| {
-                format!("Failed to create output directory `{}`", parent.display())
-            })?;
-        }
+        write_output_file(&file_output.path, output_bytes)?;
+    }
 
-        fs::write(&file_output.path, output_bytes).with_context(|| {
-            format!(
-                "Failed to write rendered screenshot to `{}`",
-                file_output.path.display()
-            )
-        })?;
+    if let Some(backend) = &clipboard_backend {
+        let image = rasterized
+            .as_ref()
+            .context("Internal error: clipboard output requested without rasterized image")?;
+        let clipboard_image = clipboard::ClipboardImage {
+            png_bytes: &image.png_bytes,
+            width_pixels: image.width_pixels,
+            height_pixels: image.height_pixels,
+            straight_rgba_bytes: image.straight_rgba_bytes.as_deref(),
+        };
+        clipboard::copy_image(backend, &clipboard_image)?;
     }
 
     let exit_code = capture
         .exit_status
         .process_exit_code(resolved.execution.ignore_exit_code);
     Ok(ExitCode::from(exit_code))
+}
+
+fn write_output_file(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create output directory `{}`", parent.display()))?;
+    }
+
+    fs::write(path, bytes).with_context(|| {
+        format!(
+            "Failed to write rendered screenshot to `{}`",
+            path.display()
+        )
+    })?;
+
+    Ok(())
 }
 
 fn write_stdout(bytes: &[u8], output_label: &str) -> anyhow::Result<()> {

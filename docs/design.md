@@ -288,15 +288,17 @@ In keeping with the repository's core architectural guideline—**pure logic ove
      - Parses the generated SVG with `usvg` and renders to a `tiny-skia` pixmap via `resvg` scaled by `--scale` (default `2`), encoding the result as PNG.
 
 8. **`clipboard` (Cross-Platform Edge)**:
-   - Copies the rendered PNG image directly to the primary system clipboard:
-     - **macOS**: native pasteboard via `arboard`.
-     - **Windows**: native Win32 clipboard via `arboard`.
+   - Pre-flight resolves the active clipboard backend before spawning the child command so headless sessions or missing utilities fail fast.
+   - Copies the rendered PNG image directly to the primary system clipboard while preserving alpha transparency:
+     - **macOS**: native `NSPasteboard` writer using `NSPasteboardTypePNG` (`objc2-app-kit`).
+     - **Windows**: native Win32 clipboard writer (`windows-sys`) publishing both the registered `"PNG"` format (raw PNG bytes for modern apps with transparency) and `CF_DIBV5` (bottom-up BGRA for legacy apps).
      - **Linux (Wayland & X11)**:
-       - Native Wayland / X11 image clipboard (`arboard` or `wl-copy --type image/png` / `xclip -selection clipboard -t image/png`).
-       - Explicitly handles X11/Wayland clipboard persistence: because X11/Wayland clipboards are selection-owner-based and lose data when a short-lived CLI process exits, `snaptty` delegates to `wl-copy` / `xclip` when available or uses a short-lived clipboard handoff helper so the copied image remains pasteable after `snaptty` exits.
+       - Pipes PNG bytes to `wl-copy --type image/png` on Wayland or `xclip -selection clipboard -t image/png` on X11/XWayland with `stdout`/`stderr` null-redirected so forked selection daemons persist cleanly after `snaptty` exits without hanging.
+       - Returns actionable package installation or display-session diagnostics if missing.
      - **WSL (Windows Subsystem for Linux)**:
-       - Detects WSL environments (`WSL_DISTRO_NAME` / `/proc/version` containing `microsoft`/`WSL`).
-       - Bridges directly to the **Windows primary clipboard** (e.g., invoking `powershell.exe` / `pwsh.exe` with `System.Windows.Forms.Clipboard::SetImage` on a temp/piped PNG) so copied images paste seamlessly into Windows apps (Slack, browsers, docs, IDEs) regardless of whether WSLg is active.
+       - Detects WSL environments (`WSL_DISTRO_NAME`, `WSL_INTEROP`, or `/proc` kernel metadata containing `microsoft`/`WSL`).
+       - Bridges directly to the **Windows primary clipboard** by piping Base64-encoded PNG bytes over `stdin` to `powershell.exe` (or `pwsh.exe`), populating a `System.Windows.Forms.DataObject` with both `"PNG"` and `Bitmap` formats.
+       - Falls back to WSLg (`wl-copy`/`xclip`) when Windows interop is disabled or fails at runtime.
 
 ---
 
@@ -304,8 +306,8 @@ In keeping with the repository's core architectural guideline—**pure logic ove
 
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
-| **X11 / Wayland clipboard disappears on exit** | User runs `--clipboard`, command finishes, paste is empty. | Prefer `wl-copy` / `xclip` (which fork to serve selection requests) or spawn a minimal detached clipboard-holder on X11/Wayland; document fallback diagnostics clearly. |
-| **WSL clipboard isolation** | X11/Wayland inside WSL doesn't always sync images to the Windows host clipboard. | Detect WSL explicitly and write directly to the Windows primary clipboard via Windows interop (`powershell.exe` / Win32 helper), falling back to WSLg Wayland only if interop is disabled. |
+| **X11 / Wayland clipboard disappears on exit** | User runs `--clipboard`, command finishes, paste is empty. | Delegate to `wl-copy` / `xclip` (which fork to serve selection requests) with null-redirected `stdout`/`stderr` so `snaptty` exits cleanly; report actionable install hints if missing. |
+| **WSL clipboard isolation** | X11/Wayland inside WSL doesn't always sync images or transparency to the Windows host clipboard. | Detect WSL explicitly and write directly to the Windows primary clipboard via `powershell.exe` `DataObject` (`PNG` + `Bitmap`), falling back to WSLg `wl-copy`/`xclip` if interop is disabled or fails. |
 | **Color emoji & mixed fallback glyphs in `resvg`** | `resvg`/`usvg` has limited color emoji support and requires explicit font family matching. | Bundle a high-coverage monospace font (JetBrains Mono), enable system fallback in `fontdb`, draw box-drawing/block characters as vector geometry, and document color emoji limitations clearly. |
 | **Hanging interactive commands** | Commands waiting on stdin (e.g., `sudo`, pagers, prompts) hang agents/CI. | Close stdin (EOF) by default, set `PAGER=cat` or let PTY sizing/EOF resolve cleanly, and enforce a default `30s` `--timeout`. |
 | **Dynamic resizing vs. PTY reflow** | Commands query terminal size at startup, before `snaptty` knows output height. | Pass the resolved dimensions (`columns` × `rows`) to the PTY immediately so wrapping and viewport queries are accurate; all output bytes still stream through and are cropped/shrunk vertically by the VT100 parser after command completion. |
@@ -327,8 +329,8 @@ Track implementation progress by updating these checklists as milestones are com
 - [x] Pure SVG builder + `resvg` PNG rasterizer with bundled JetBrains Mono font.
 
 ### Milestone 2 — Clipboard & Shell Execution
-- [ ] `--clipboard` support across macOS, Windows, Linux (X11 & Wayland with persistence), and WSL (Windows primary clipboard bridge).
-- [ ] Combined `--output` + `--clipboard` workflow.
+- [x] `--clipboard` support across macOS, Windows, Linux (X11 & Wayland with persistence), and WSL (Windows primary clipboard bridge).
+- [x] Combined `--output` + `--clipboard` workflow.
 - [x] `--shell` execution mode for shell pipelines/expansions.
 
 ### Milestone 3 — Platform Window Themes & Visual Polish
