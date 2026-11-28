@@ -6,7 +6,7 @@ tracked separately in `Cargo.toml` and `Cargo.lock`.
 
 ## Bundled Color Themes
 
-### `default-dark` (`src/theme/builtin/default-dark.conf`)
+### `default-dark` (`resources/themes/default-dark.conf`)
 
 - **Origin**: Authored from scratch for `snaptty` using the default terminal color palette values
   (foreground, background, cursor, selection, and ANSI `color0`–`color15`) of the
@@ -14,7 +14,7 @@ tracked separately in `Cargo.toml` and `Cargo.lock`.
 - **Upstream Project**: <https://github.com/kovidgoyal/kitty> (licensed under GPL-3.0).
 - **Notice**: No kitty source code or configuration files are copied or redistributed in `snaptty`.
 
-### `default-light` (`src/theme/builtin/default-light.conf`)
+### `default-light` (`resources/themes/default-light.conf`)
 
 - **Origin**: Original light palette authored for `snaptty` as a contrast-tuned light counterpart
   to `default-dark`.
@@ -22,15 +22,15 @@ tracked separately in `Cargo.toml` and `Cargo.lock`.
 
 ## Bundled Fonts
 
-### JetBrains Mono (`assets/fonts/JetBrainsMono-*.ttf`)
+### JetBrains Mono (`resources/fonts/JetBrainsMono-*.ttf`)
 
 - **Version**: `v2.304`
 - **Upstream Project**: <https://github.com/JetBrains/JetBrainsMono>
 - **Bundled Files**:
-  - `assets/fonts/JetBrainsMono-Regular.ttf`
-  - `assets/fonts/JetBrainsMono-Bold.ttf`
-  - `assets/fonts/JetBrainsMono-Italic.ttf`
-  - `assets/fonts/JetBrainsMono-BoldItalic.ttf`
+  - `resources/fonts/JetBrainsMono-Regular.ttf`
+  - `resources/fonts/JetBrainsMono-Bold.ttf`
+  - `resources/fonts/JetBrainsMono-Italic.ttf`
+  - `resources/fonts/JetBrainsMono-BoldItalic.ttf`
 - **Copyright**: Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 - **License**: SIL Open Font License, Version 1.1
 
@@ -130,11 +130,11 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
-### Symbols Nerd Font Mono (`assets/fonts/SymbolsNerdFontMono-Regular.ttf`)
+### Symbols Nerd Font Mono (`resources/fonts/SymbolsNerdFontMono-Regular.ttf`)
 
 - **Version**: `v3.5.1` (`NerdFontsSymbolsOnly`)
 - **Upstream Project**: <https://github.com/ryanoasis/nerd-fonts>
-- **Bundled File**: `assets/fonts/SymbolsNerdFontMono-Regular.ttf`
+- **Bundled File**: `resources/fonts/SymbolsNerdFontMono-Regular.ttf`
 - **Copyright**: Copyright (c) 2014 Ryan L McIntyre
 - **License**: The MIT License (MIT)
 

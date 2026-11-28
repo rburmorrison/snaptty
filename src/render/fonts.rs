@@ -7,14 +7,15 @@ use resvg::usvg::fontdb;
 use super::types::SvgFontStack;
 
 const BUNDLED_JETBRAINS_REGULAR: &[u8] =
-    include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
-const BUNDLED_JETBRAINS_BOLD: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Bold.ttf");
+    include_bytes!("../../resources/fonts/JetBrainsMono-Regular.ttf");
+const BUNDLED_JETBRAINS_BOLD: &[u8] =
+    include_bytes!("../../resources/fonts/JetBrainsMono-Bold.ttf");
 const BUNDLED_JETBRAINS_ITALIC: &[u8] =
-    include_bytes!("../../assets/fonts/JetBrainsMono-Italic.ttf");
+    include_bytes!("../../resources/fonts/JetBrainsMono-Italic.ttf");
 const BUNDLED_JETBRAINS_BOLD_ITALIC: &[u8] =
-    include_bytes!("../../assets/fonts/JetBrainsMono-BoldItalic.ttf");
+    include_bytes!("../../resources/fonts/JetBrainsMono-BoldItalic.ttf");
 const BUNDLED_NERD_SYMBOLS: &[u8] =
-    include_bytes!("../../assets/fonts/SymbolsNerdFontMono-Regular.ttf");
+    include_bytes!("../../resources/fonts/SymbolsNerdFontMono-Regular.ttf");
 
 const DEFAULT_PRIMARY_FAMILY: &str = "JetBrains Mono";
 

@@ -19,7 +19,7 @@ use crate::cli::{
 };
 
 /// Commented `config.toml` template written on first run showing every supported default.
-pub const DEFAULT_CONFIG_TEMPLATE: &str = include_str!("config/default_config.toml");
+pub const DEFAULT_CONFIG_TEMPLATE: &str = include_str!("../resources/config/default_config.toml");
 
 /// Parses a `config.toml` document and validates string fields shared with the CLI.
 ///

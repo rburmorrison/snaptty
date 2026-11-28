@@ -1,7 +1,7 @@
 use super::types::{ChromeAccentHints, ColorTheme, CursorTextColor, RgbColor};
 
-const DEFAULT_DARK_CONF: &str = include_str!("builtin/default-dark.conf");
-const DEFAULT_LIGHT_CONF: &str = include_str!("builtin/default-light.conf");
+const DEFAULT_DARK_CONF: &str = include_str!("../../resources/themes/default-dark.conf");
+const DEFAULT_LIGHT_CONF: &str = include_str!("../../resources/themes/default-light.conf");
 
 /// Bundled Kitty `.conf` theme embedded in the `snaptty` binary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
