@@ -1,20 +1,11 @@
-/// Outer canvas background parsing, gradient geometry, and canvas layout.
 pub mod background;
-/// Command-line interface parsing and validation.
 pub mod cli;
-/// Cross-platform PNG clipboard backend resolution and image copy.
 pub mod clipboard;
-/// Configuration file loading, bootstrapping, and precedence merging.
 pub mod config;
-/// Pure SVG builder, bundled font loading, and `resvg` PNG rasterization.
 pub mod render;
-/// Cross-platform pseudo-terminal command execution.
 pub mod runner;
-/// Pure VT100/ANSI screen extraction, sizing, and prompt/title layout.
 pub mod terminal;
-/// Kitty color theme parsing, discovery, and luminance resolution.
 pub mod theme;
-/// Window chrome geometry and color resolution.
 pub mod window;
 
 use std::fs;
@@ -70,9 +61,13 @@ fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
         resolved.styling.show_shadow,
         &window_chrome,
     );
-    let loaded_fonts = render::load_font_database(&resolved.styling.font)?;
+    let prepared_font = render::prepare_font(&resolved.styling.font)?;
 
-    let runner_config = runner::RunnerConfig::from(&resolved);
+    let runner_config =
+        runner::RunnerConfig::from(&resolved).with_terminal_colors(runner::TerminalQueryColors {
+            foreground: loaded_theme.palette.foreground,
+            background: loaded_theme.palette.background,
+        });
     let capture = runner::execute(&runner_config)?;
 
     let document = terminal::extract_screen(&capture.bytes, &resolved);
@@ -83,7 +78,7 @@ fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
         &window_chrome,
         &canvas_style,
         metrics,
-        &loaded_fonts.font_stack,
+        prepared_font.font_stack(),
     );
 
     let needs_png = clipboard_backend.is_some()
@@ -100,16 +95,18 @@ fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
     } else {
         render::PixelOutput::PngOnly
     };
-    let rasterized = needs_png
-        .then(|| {
-            render::rasterize_image(
-                &rendered_svg,
-                &loaded_fonts,
-                resolved.styling.scale_factor,
-                pixel_output,
-            )
-        })
-        .transpose()?;
+    let rasterized = if needs_png {
+        let needs_fallback = render::document_needs_system_font_fallback(&document);
+        let loaded_fonts = prepared_font.into_loaded_fonts(needs_fallback);
+        Some(render::rasterize_image(
+            &rendered_svg,
+            &loaded_fonts,
+            resolved.styling.scale_factor,
+            pixel_output,
+        )?)
+    } else {
+        None
+    };
 
     if let Some(file_output) = &resolved.output.file {
         let output_bytes = match file_output.format {

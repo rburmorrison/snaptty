@@ -1,3 +1,5 @@
+//! Pure VT100/ANSI screen extraction, sizing, and prompt/title layout.
+
 mod command_format;
 mod extract;
 mod osc;

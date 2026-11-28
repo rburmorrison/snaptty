@@ -10,7 +10,7 @@ use crate::window::{
 };
 
 use super::color::{ResolvedCellColors, resolve_cell_colors};
-use super::types::{CellMetrics, RenderedSvg, SvgFontStack};
+use super::types::{CellMetrics, RasterShadowPlan, RenderedSvg, SvgFontStack};
 
 const TITLE_SIZE_SCALE: f64 = 0.9;
 const TITLE_CHAR_WIDTH_RATIO: f64 = 0.60;
@@ -46,6 +46,7 @@ pub fn build_svg(
     emit_defs(&mut xml, &canvas, chrome, frame);
     emit_canvas_backdrop(&mut xml, &canvas);
     emit_window_shadow(&mut xml, &canvas, chrome, frame);
+    let window_group_byte_offset = xml.len();
     emit_clipped_window(
         &mut xml, document, theme, chrome, frame, &canvas, metrics, font_stack,
     );
@@ -53,11 +54,48 @@ pub fn build_svg(
 
     xml.push_str("</svg>\n");
 
+    let raster_shadow_plan = canvas.shadow.map(|shadow| RasterShadowPlan {
+        backdrop: canvas.backdrop,
+        shadow,
+        window_origin_x_pixels: canvas.window_origin_x_pixels,
+        window_origin_y_pixels: canvas.window_origin_y_pixels,
+        frame_width_pixels: frame.frame_width_pixels,
+        frame_height_pixels: frame.frame_height_pixels,
+        corner_radius_pixels: chrome.metrics.corner_radius_pixels,
+        window_group_byte_offset,
+    });
+
     RenderedSvg {
         xml,
         width_pixels: canvas.canvas_width_pixels,
         height_pixels: canvas.canvas_height_pixels,
+        raster_shadow_plan,
     }
+}
+
+/// Builds a stripped SVG containing only the `<clipPath>` definition and window foreground
+/// elements so PNG rasterization can paint the backdrop and drop shadow natively.
+pub fn build_window_only_svg(svg: &RenderedSvg, plan: &RasterShadowPlan) -> String {
+    let width_str = fmt_num(svg.width_pixels);
+    let height_str = fmt_num(svg.height_pixels);
+    let radius = fmt_num(plan.corner_radius_pixels);
+    let remainder = &svg.xml[plan.window_group_byte_offset..];
+
+    let mut window_svg = String::with_capacity(256 + remainder.len());
+    let _ = writeln!(
+        window_svg,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width_str}\" height=\"{height_str}\" viewBox=\"0 0 {width_str} {height_str}\">"
+    );
+    let _ = writeln!(
+        window_svg,
+        "  <defs>\n    <clipPath id=\"window-clip\">\n      <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{radius}\" ry=\"{radius}\"/>\n    </clipPath>\n  </defs>",
+        fmt_num(plan.window_origin_x_pixels),
+        fmt_num(plan.window_origin_y_pixels),
+        fmt_num(plan.frame_width_pixels),
+        fmt_num(plan.frame_height_pixels),
+    );
+    window_svg.push_str(remainder);
+    window_svg
 }
 
 fn emit_defs(
@@ -99,7 +137,7 @@ fn emit_defs(
     }
 
     if let Some(shadow) = canvas.shadow {
-        emit_shadow_filter(xml, shadow);
+        emit_shadow_filter(xml, canvas, shadow);
     }
 
     let radius = fmt_num(chrome.metrics.corner_radius_pixels);
@@ -115,11 +153,13 @@ fn emit_defs(
     xml.push_str("  </defs>\n");
 }
 
-fn emit_shadow_filter(xml: &mut String, shadow: ShadowSpec) {
+fn emit_shadow_filter(xml: &mut String, canvas: &CanvasLayout, shadow: ShadowSpec) {
     let std_deviation = shadow.blur_radius_pixels * 0.5;
     let _ = writeln!(
         xml,
-        "    <filter id=\"window-shadow\" x=\"-50%\" y=\"-50%\" width=\"200%\" height=\"200%\">\n      <feDropShadow dx=\"{}\" dy=\"{}\" stdDeviation=\"{}\" flood-color=\"{}\" flood-opacity=\"{}\"/>\n    </filter>",
+        "    <filter id=\"window-shadow\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" color-interpolation-filters=\"sRGB\">\n      <feDropShadow dx=\"{}\" dy=\"{}\" stdDeviation=\"{}\" flood-color=\"{}\" flood-opacity=\"{}\"/>\n    </filter>",
+        fmt_num(canvas.canvas_width_pixels),
+        fmt_num(canvas.canvas_height_pixels),
         fmt_num(shadow.offset_x_pixels),
         fmt_num(shadow.offset_y_pixels),
         fmt_num(std_deviation),
@@ -528,7 +568,7 @@ struct ActiveTextRun {
     end_column: u16,
     style: TextRunStyle,
     text: String,
-    coalesceable_ascii: bool,
+    coalesceable_monospace: bool,
 }
 
 fn emit_row_text_runs(
@@ -548,12 +588,13 @@ fn emit_row_text_runs(
         }
 
         let style = TextRunStyle::from_cell(cell, *colors);
-        let is_ascii_single = cell.width_columns == 1 && is_coalesceable_ascii(&cell.text);
+        let is_coalesceable =
+            cell.width_columns == 1 && is_coalesceable_monospace_glyph(&cell.text);
         let cell_end = cell.end_column();
 
-        let can_extend = is_ascii_single
+        let can_extend = is_coalesceable
             && runs.last().is_some_and(|prev| {
-                prev.coalesceable_ascii && prev.end_column == cell.column && prev.style == style
+                prev.coalesceable_monospace && prev.end_column == cell.column && prev.style == style
             });
 
         if can_extend {
@@ -567,7 +608,7 @@ fn emit_row_text_runs(
                 end_column: cell_end,
                 style,
                 text: cell.text.clone(),
-                coalesceable_ascii: is_ascii_single,
+                coalesceable_monospace: is_coalesceable,
             });
         }
     }
@@ -612,13 +653,13 @@ fn emit_row_text_runs(
     xml.push_str("</text>\n");
 }
 
-fn is_coalesceable_ascii(text: &str) -> bool {
+fn is_coalesceable_monospace_glyph(text: &str) -> bool {
     let mut chars = text.chars();
     let Some(ch) = chars.next() else {
         return false;
     };
 
-    chars.next().is_none() && ch.is_ascii_graphic()
+    chars.next().is_none() && (ch.is_ascii_graphic() || ('\u{2500}'..='\u{259F}').contains(&ch))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1076,6 +1117,81 @@ mod tests {
             rendered
                 .xml
                 .contains("fill=\"#102030\" fill-opacity=\"0.502\"")
+        );
+    }
+
+    #[test]
+    fn emits_bounded_srgb_drop_shadow_filter() {
+        let theme = load_theme("default-dark").expect("bundled dark theme loads");
+        let chrome = resolve_window_chrome(WindowTheme::Generic, WindowMode::Dark, &theme.palette)
+            .expect("chrome resolves");
+        let canvas = resolve_canvas_style(&BackgroundSpec::Transparent, 24, true, &chrome);
+        let doc = TerminalDocument {
+            columns: 8,
+            prompt_rows: Vec::new(),
+            output_rows: vec![TerminalRow::empty()],
+            truncated_row_count: 0,
+            title: None,
+        };
+
+        let rendered = build_svg(
+            &doc,
+            &theme.palette,
+            &chrome,
+            &canvas,
+            default_metrics(),
+            &SvgFontStack::new("JetBrains Mono"),
+        );
+
+        assert!(rendered.xml.contains(
+            "<filter id=\"window-shadow\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\""
+        ));
+        assert!(
+            rendered
+                .xml
+                .contains("color-interpolation-filters=\"sRGB\"")
+        );
+    }
+
+    #[test]
+    fn coalesces_box_drawing_and_block_element_runs() {
+        let theme = load_theme("default-dark").expect("bundled dark theme loads");
+        let chrome = resolve_window_chrome(WindowTheme::Generic, WindowMode::Dark, &theme.palette)
+            .expect("chrome resolves");
+        let canvas = resolve_canvas_style(&BackgroundSpec::Transparent, 0, false, &chrome);
+        let style = CellStyle::default();
+
+        let doc = TerminalDocument {
+            columns: 5,
+            prompt_rows: Vec::new(),
+            output_rows: vec![TerminalRow {
+                cells: vec![
+                    cell(0, 1, "─", style),
+                    cell(1, 1, "─", style),
+                    cell(2, 1, "┬", style),
+                    cell(3, 1, "─", style),
+                    cell(4, 1, "█", style),
+                ],
+            }],
+            truncated_row_count: 0,
+            title: None,
+        };
+
+        let rendered = build_svg(
+            &doc,
+            &theme.palette,
+            &chrome,
+            &canvas,
+            default_metrics(),
+            &SvgFontStack::new("JetBrains Mono"),
+        );
+
+        assert!(
+            rendered
+                .xml
+                .contains("<tspan x=\"16\" fill=\"#dddddd\">──┬─█</tspan>"),
+            "expected box-drawing glyphs coalesced into one tspan, got:\n{}",
+            rendered.xml
         );
     }
 

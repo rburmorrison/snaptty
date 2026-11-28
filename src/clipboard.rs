@@ -1,3 +1,5 @@
+//! Cross-platform PNG clipboard backend resolution and image copy.
+
 mod encoding;
 #[cfg(target_os = "macos")]
 mod macos;

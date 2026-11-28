@@ -243,7 +243,7 @@ In keeping with the repository's core architectural guideline—**pure logic ove
    - Uses `portable-pty` for cross-platform PTY allocation (Unix PTYs + Windows ConPTY).
    - Configures environment variables (`TERM=xterm-256color`, `COLORTERM=truecolor`, `PAGER=cat`, `GIT_PAGER=cat`, `GIT_TERMINAL_PROMPT=0`) so CLI tools emit rich ANSI color and formatting without launching interactive pagers.
    - Initializes the PTY to the resolved column width (`columns` or `max_columns`) and resolved row height (`rows` or `max_rows`), while streaming all output bytes cleanly.
-   - Disables PTY echo and sends EOF on Unix (and closes the PTY writer) so interactive stdin prompts do not block; enforces `--timeout` by terminating the child process group/tree when exceeded.
+   - Disables PTY echo and sends EOF on Unix so interactive stdin prompts do not block, while answering non-blocking terminal capability/color queries (OSC 10/11 from the active theme, DA1/DA2, DSR/CPR) so auto-theming CLIs like `bat` do not stall waiting on `/dev/tty`. Enforces `--timeout` by terminating the child process group/tree when exceeded.
    - Enforces a safety byte cap (`16 MiB`) and captures the raw byte stream and exit status into an ordinary `RawCapture` struct.
 
 3. **`terminal` (Pure Core)**:
@@ -279,13 +279,13 @@ In keeping with the repository's core architectural guideline—**pure logic ove
 7. **`render` (SVG Core + `resvg` Rasterizer Edge)**:
    - **SVG Builder (Pure Core)**:
      - Single source of truth for both `.svg` and `.png` outputs.
-     - Emits outer canvas (`background`, `padding`), window drop shadow filter, window chrome, titlebar, terminal viewport, cell backgrounds, text runs, and optional truncation footer.
-     - **Run coalescing**: merges adjacent cells with identical style attributes into single `<tspan>` elements to keep SVG compact and fast to parse.
+     - Emits outer canvas (`background`, `padding`), tightly bounded `sRGB` window drop shadow filter, window chrome, titlebar, terminal viewport, cell backgrounds, text runs, and optional truncation footer.
+     - **Run coalescing**: merges adjacent single-width cells (ASCII and box-drawing/block glyphs) with identical style attributes into single `<tspan>` elements to keep SVG compact and fast to parse.
      - **Box-drawing & block primitives**: renders Unicode box-drawing and block characters (`U+2500`–`U+259F`) as crisp `<rect>`/`<path>` primitives aligned directly to the cell grid to avoid subpixel font gaps.
      - **Standalone SVG text**: emits `<text>` elements by default so `.svg` files remain small and text-selectable.
    - **PNG Rasterizer (Edge)**:
-     - Loads the bundled default monospace font (e.g., JetBrains Mono via `include_bytes!`) into `fontdb`, plus any user `--font` file or system font fallback.
-     - Parses the generated SVG with `usvg` and renders to a `tiny-skia` pixmap via `resvg` scaled by `--scale` (default `2`), encoding the result as PNG.
+     - Validates `--font` fail-fast without scanning system fonts on SVG-only runs or captures fully covered by the bundled JetBrains Mono and Symbols Nerd Font Mono faces, loading system fallback fonts lazily only when needed.
+     - Paints canvas backdrops and drop shadows natively via `tiny-skia` (downsampled 1-channel 3-pass separable box blur) when shadows are enabled, then parses the window SVG with `usvg` and renders via `resvg` scaled by `--scale` (default `2`), encoding with fast PNG compression (`Compression::Fast` + `Filter::Sub`).
 
 8. **`clipboard` (Cross-Platform Edge)**:
    - Pre-flight resolves the active clipboard backend before spawning the child command so headless sessions or missing utilities fail fast.

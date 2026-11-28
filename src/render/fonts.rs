@@ -4,6 +4,8 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use resvg::usvg::fontdb;
 
+use crate::terminal::TerminalDocument;
+
 use super::types::SvgFontStack;
 
 const BUNDLED_JETBRAINS_REGULAR: &[u8] =
@@ -19,14 +21,127 @@ const BUNDLED_NERD_SYMBOLS: &[u8] =
 
 const DEFAULT_PRIMARY_FAMILY: &str = "JetBrains Mono";
 
+#[derive(Debug, Clone)]
+struct SharedFontBytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedFontBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone)]
+enum PreparedFontSource {
+    Bundled {
+        custom_file_bytes: Option<SharedFontBytes>,
+    },
+    PreloadedSystemDatabase(Arc<fontdb::Database>),
+}
+
+/// Validated font selection ready for SVG emission and deferred PNG font-database loading.
+#[derive(Debug, Clone)]
+pub struct PreparedFont {
+    source: PreparedFontSource,
+    font_stack: SvgFontStack,
+}
+
+impl PreparedFont {
+    /// Ordered SVG `font-family` stack starting with the resolved primary font family.
+    #[must_use]
+    pub const fn font_stack(&self) -> &SvgFontStack {
+        &self.font_stack
+    }
+
+    /// Materializes the `fontdb::Database` for PNG rasterization, scanning system fonts only when
+    /// `load_system_fallback` is `true` (or already scanned for a custom system family).
+    #[must_use]
+    pub fn into_loaded_fonts(self, load_system_fallback: bool) -> LoadedFonts {
+        match self.source {
+            PreparedFontSource::Bundled { custom_file_bytes } => {
+                let mut database = fontdb::Database::new();
+                load_bundled_faces(&mut database);
+
+                if let Some(bytes) = custom_file_bytes {
+                    database.load_font_source(fontdb::Source::Binary(Arc::new(bytes)));
+                }
+
+                if load_system_fallback {
+                    database.load_system_fonts();
+                }
+
+                database.set_monospace_family(self.font_stack.primary_family());
+
+                LoadedFonts {
+                    database: Arc::new(database),
+                    font_stack: self.font_stack,
+                }
+            }
+            PreparedFontSource::PreloadedSystemDatabase(database) => LoadedFonts {
+                database,
+                font_stack: self.font_stack,
+            },
+        }
+    }
+}
+
 /// Populated font database and matching SVG `font-family` stack ready for PNG rasterization and
 /// SVG emission.
 #[derive(Debug, Clone)]
 pub struct LoadedFonts {
-    /// Font database containing bundled faces and system fallback fonts.
+    /// Font database containing bundled faces and optional system fallback fonts.
     pub database: Arc<fontdb::Database>,
     /// Ordered SVG `font-family` stack starting with the resolved primary font family.
     pub font_stack: SvgFontStack,
+}
+
+/// Validates `requested_font` fail-fast without eagerly scanning system fonts for bundled defaults
+/// or custom font files.
+///
+/// # Errors
+///
+/// Returns an error if `requested_font` is empty, an explicit font file path cannot be read or
+/// parsed, or a requested custom font family name is not installed on the system.
+pub fn prepare_font(requested_font: &str) -> anyhow::Result<PreparedFont> {
+    let trimmed = requested_font.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("Font setting cannot be empty");
+    }
+
+    if trimmed.eq_ignore_ascii_case(DEFAULT_PRIMARY_FAMILY) {
+        return Ok(PreparedFont {
+            source: PreparedFontSource::Bundled {
+                custom_file_bytes: None,
+            },
+            font_stack: SvgFontStack::new(DEFAULT_PRIMARY_FAMILY),
+        });
+    }
+
+    let path_candidate = Path::new(trimmed);
+    if looks_like_font_path(path_candidate) {
+        let (primary_family, bytes) = read_custom_font_file(path_candidate)?;
+        return Ok(PreparedFont {
+            source: PreparedFontSource::Bundled {
+                custom_file_bytes: Some(bytes),
+            },
+            font_stack: SvgFontStack::new(primary_family),
+        });
+    }
+
+    let mut database = fontdb::Database::new();
+    load_bundled_faces(&mut database);
+    database.load_system_fonts();
+
+    let matched_family = find_matching_family_name(&database, trimmed).with_context(|| {
+        format!(
+            "Font `{trimmed}` was not found in bundled or system fonts (pass a `.ttf`/`.otf` path or an installed family name)"
+        )
+    })?;
+    database.set_monospace_family(&matched_family);
+
+    Ok(PreparedFont {
+        source: PreparedFontSource::PreloadedSystemDatabase(Arc::new(database)),
+        font_stack: SvgFontStack::new(matched_family),
+    })
 }
 
 /// Loads bundled `JetBrains Mono` and `Symbols Nerd Font Mono` fonts together with any requested
@@ -37,51 +152,46 @@ pub struct LoadedFonts {
 /// Returns an error if an explicit font file path cannot be read or parsed, or if a requested
 /// custom font family name is not installed on the system.
 pub fn load_font_database(requested_font: &str) -> anyhow::Result<LoadedFonts> {
-    let trimmed = requested_font.trim();
-    if trimmed.is_empty() {
-        anyhow::bail!("Font setting cannot be empty");
+    prepare_font(requested_font).map(|prepared| prepared.into_loaded_fonts(true))
+}
+
+/// Returns `true` if `document` contains glyphs outside the bundled `JetBrains Mono` and
+/// `Symbols Nerd Font Mono` coverage and therefore benefits from scanning system fallback fonts.
+#[must_use]
+pub fn document_needs_system_font_fallback(document: &TerminalDocument) -> bool {
+    if document
+        .title
+        .as_deref()
+        .is_some_and(text_needs_system_font_fallback)
+    {
+        return true;
     }
 
-    let mut database = fontdb::Database::new();
-    load_bundled_faces(&mut database);
-
-    let nerd_fallback_family = detect_bundled_family(&database, BUNDLED_NERD_SYMBOLS)
-        .unwrap_or_else(|| String::from(super::types::NERD_FONT_SYMBOLS_FAMILY));
-
-    if trimmed.eq_ignore_ascii_case(DEFAULT_PRIMARY_FAMILY) {
-        database.load_system_fonts();
-        database.set_monospace_family(DEFAULT_PRIMARY_FAMILY);
-
-        return Ok(LoadedFonts {
-            database: Arc::new(database),
-            font_stack: SvgFontStack::with_fallback(DEFAULT_PRIMARY_FAMILY, nerd_fallback_family),
-        });
+    if document
+        .truncation_footer_text()
+        .as_deref()
+        .is_some_and(text_needs_system_font_fallback)
+    {
+        return true;
     }
 
-    let path_candidate = Path::new(trimmed);
-    if looks_like_font_path(path_candidate) {
-        let primary_family = load_custom_font_file(&mut database, path_candidate)?;
-        database.load_system_fonts();
-        database.set_monospace_family(&primary_family);
+    document
+        .prompt_rows
+        .iter()
+        .chain(document.output_rows.iter())
+        .flat_map(|row| row.cells.iter())
+        .any(|cell| text_needs_system_font_fallback(&cell.text))
+}
 
-        return Ok(LoadedFonts {
-            database: Arc::new(database),
-            font_stack: SvgFontStack::with_fallback(primary_family, nerd_fallback_family),
-        });
-    }
+fn text_needs_system_font_fallback(text: &str) -> bool {
+    text.chars().any(char_needs_system_font_fallback)
+}
 
-    database.load_system_fonts();
-    let matched_family = find_matching_family_name(&database, trimmed).with_context(|| {
-        format!(
-            "Font `{trimmed}` was not found in bundled or system fonts (pass a `.ttf`/`.otf` path or an installed family name)"
-        )
-    })?;
-    database.set_monospace_family(&matched_family);
-
-    Ok(LoadedFonts {
-        database: Arc::new(database),
-        font_stack: SvgFontStack::with_fallback(matched_family, nerd_fallback_family),
-    })
+const fn char_needs_system_font_fallback(ch: char) -> bool {
+    !(ch.is_ascii()
+        || ch == '…'
+        || matches!(ch, '\u{2500}'..='\u{259F}')
+        || matches!(ch, '\u{E000}'..='\u{F8FF}'))
 }
 
 fn load_bundled_faces(database: &mut fontdb::Database) {
@@ -90,19 +200,6 @@ fn load_bundled_faces(database: &mut fontdb::Database) {
     database.load_font_data(BUNDLED_JETBRAINS_ITALIC.to_vec());
     database.load_font_data(BUNDLED_JETBRAINS_BOLD_ITALIC.to_vec());
     database.load_font_data(BUNDLED_NERD_SYMBOLS.to_vec());
-}
-
-fn detect_bundled_family(database: &fontdb::Database, bytes: &[u8]) -> Option<String> {
-    let mut probe = fontdb::Database::new();
-    let ids = probe.load_font_source(fontdb::Source::Binary(Arc::new(bytes.to_vec())));
-    let first_id = ids.first().copied()?;
-    let family = probe
-        .face(first_id)?
-        .families
-        .first()
-        .map(|(name, _)| name.clone())?;
-
-    find_matching_family_name(database, &family).or(Some(family))
 }
 
 fn looks_like_font_path(path: &Path) -> bool {
@@ -120,10 +217,13 @@ fn looks_like_font_path(path: &Path) -> bool {
         })
 }
 
-fn load_custom_font_file(database: &mut fontdb::Database, path: &Path) -> anyhow::Result<String> {
+fn read_custom_font_file(path: &Path) -> anyhow::Result<(String, SharedFontBytes)> {
     let bytes = std::fs::read(path)
         .with_context(|| format!("Failed to read font file `{}`", path.display()))?;
-    let loaded_ids = database.load_font_source(fontdb::Source::Binary(Arc::new(bytes)));
+    let shared_bytes = SharedFontBytes(Arc::new(bytes));
+
+    let mut probe = fontdb::Database::new();
+    let loaded_ids = probe.load_font_source(fontdb::Source::Binary(Arc::new(shared_bytes.clone())));
 
     let Some(first_id) = loaded_ids.first().copied() else {
         anyhow::bail!(
@@ -132,7 +232,7 @@ fn load_custom_font_file(database: &mut fontdb::Database, path: &Path) -> anyhow
         );
     };
 
-    let family_name = database
+    let family_name = probe
         .face(first_id)
         .and_then(|face| face.families.first())
         .map(|(name, _)| name.clone())
@@ -143,7 +243,7 @@ fn load_custom_font_file(database: &mut fontdb::Database, path: &Path) -> anyhow
             )
         })?;
 
-    Ok(family_name)
+    Ok((family_name, shared_bytes))
 }
 
 fn find_matching_family_name(database: &fontdb::Database, requested: &str) -> Option<String> {
@@ -225,5 +325,80 @@ mod tests {
                 .contains("was not found in bundled or system fonts"),
             "unexpected error: {missing_family:#}"
         );
+    }
+
+    #[test]
+    fn bundled_nerd_font_declares_expected_family_constant() {
+        let mut database = fontdb::Database::new();
+        database.load_font_data(super::BUNDLED_NERD_SYMBOLS.to_vec());
+        assert!(
+            super::find_matching_family_name(
+                &database,
+                crate::render::types::NERD_FONT_SYMBOLS_FAMILY
+            )
+            .is_some(),
+            "bundled Nerd Font TTF must declare `{}`",
+            crate::render::types::NERD_FONT_SYMBOLS_FAMILY
+        );
+    }
+
+    #[test]
+    fn prepared_default_font_skips_system_scan_when_fallback_is_unneeded() {
+        let prepared = super::prepare_font(DEFAULT_PRIMARY_FAMILY).expect("prepares cleanly");
+        assert_eq!(
+            prepared.font_stack().primary_family(),
+            DEFAULT_PRIMARY_FAMILY
+        );
+
+        let bundled_only = prepared.into_loaded_fonts(false);
+        assert_eq!(bundled_only.database.len(), 5);
+    }
+
+    #[test]
+    fn detects_when_document_needs_system_font_fallback() {
+        use crate::terminal::{CellStyle, PositionedCell, TerminalDocument, TerminalRow};
+
+        let covered_doc = TerminalDocument {
+            columns: 10,
+            prompt_rows: Vec::new(),
+            output_rows: vec![TerminalRow {
+                cells: vec![
+                    PositionedCell {
+                        column: 0,
+                        width_columns: 1,
+                        text: String::from("─"),
+                        style: CellStyle::default(),
+                    },
+                    PositionedCell {
+                        column: 1,
+                        width_columns: 1,
+                        text: String::from("\u{e0b0}"),
+                        style: CellStyle::default(),
+                    },
+                    PositionedCell {
+                        column: 2,
+                        width_columns: 1,
+                        text: String::from("a"),
+                        style: CellStyle::default(),
+                    },
+                ],
+            }],
+            truncated_row_count: 3,
+            title: Some(String::from("bat Cargo.toml")),
+        };
+        assert!(!super::document_needs_system_font_fallback(&covered_doc));
+
+        let cjk_doc = TerminalDocument {
+            output_rows: vec![TerminalRow {
+                cells: vec![PositionedCell {
+                    column: 0,
+                    width_columns: 2,
+                    text: String::from("界"),
+                    style: CellStyle::default(),
+                }],
+            }],
+            ..covered_doc
+        };
+        assert!(super::document_needs_system_font_fallback(&cjk_doc));
     }
 }

@@ -1,3 +1,5 @@
+//! Kitty color theme parsing, discovery, and luminance resolution.
+
 mod builtin;
 mod io;
 mod parser;

@@ -1,3 +1,5 @@
+//! Command-line interface parsing and validation.
+
 mod args;
 mod types;
 

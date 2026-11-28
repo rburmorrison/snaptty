@@ -2,7 +2,10 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use snaptty::cli::{CommandInvocation, ShellProgram, TimeoutSetting};
-use snaptty::runner::{DEFAULT_MAX_CAPTURE_BYTES, PtyDimensions, RunnerConfig, execute};
+use snaptty::runner::{
+    DEFAULT_MAX_CAPTURE_BYTES, PtyDimensions, RunnerConfig, TerminalQueryColors, execute,
+};
+use snaptty::theme::RgbColor;
 
 const fn default_dimensions() -> PtyDimensions {
     PtyDimensions {
@@ -28,6 +31,7 @@ fn runner_captures_direct_command_output_and_exit_code() {
         dimensions: default_dimensions(),
         timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
         max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+        terminal_colors: None,
     };
 
     let capture = execute(&config).expect("direct command succeeds");
@@ -66,6 +70,7 @@ fn runner_configures_real_pty_environment_and_dimensions() {
         },
         timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
         max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+        terminal_colors: None,
     };
 
     let capture = execute(&config).expect("tty check succeeds");
@@ -97,6 +102,7 @@ fn runner_executes_shell_pipelines() {
         dimensions: default_dimensions(),
         timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
         max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+        terminal_colors: None,
     };
 
     let capture = execute(&config).expect("shell pipeline succeeds");
@@ -121,6 +127,7 @@ fn runner_preserves_grouped_arguments_in_direct_mode() {
         dimensions: default_dimensions(),
         timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
         max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+        terminal_colors: None,
     };
 
     let capture = execute(&config).expect("direct grouped argument succeeds");
@@ -145,6 +152,7 @@ fn runner_sends_eof_without_echoing_ctrl_d_for_stdin_readers() {
         dimensions: default_dimensions(),
         timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
         max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+        terminal_colors: None,
     };
 
     let capture = execute(&config).expect("cat should receive EOF immediately");
@@ -161,6 +169,54 @@ fn runner_sends_eof_without_echoing_ctrl_d_for_stdin_readers() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn runner_answers_osc_color_and_da1_queries_without_stalling() {
+    let started = Instant::now();
+    let config = RunnerConfig {
+        command: CommandInvocation::Direct {
+            program: String::from("sh"),
+            arguments: vec![
+                String::from("-c"),
+                String::from(
+                    "stty -echo -icanon min 1 time 10 </dev/tty; \
+                     printf '\\033]10;?\\007\\033]11;?\\007\\033[c' >/dev/tty; \
+                     dd bs=128 count=1 </dev/tty 2>/dev/null | cat -v",
+                ),
+            ],
+        },
+        dimensions: default_dimensions(),
+        timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
+        max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+        terminal_colors: Some(TerminalQueryColors {
+            foreground: RgbColor::new(0x12, 0x34, 0x56),
+            background: RgbColor::new(0xab, 0xcd, 0xef),
+        }),
+    };
+
+    let capture = execute(&config).expect("terminal query command succeeds");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "terminal query child stalled: {:?}",
+        started.elapsed()
+    );
+    assert!(capture.exit_status.is_success());
+
+    let text = String::from_utf8_lossy(&capture.bytes);
+    assert!(
+        text.contains("10;rgb:1212/3434/5656"),
+        "expected OSC 10 foreground reply in {text:?}"
+    );
+    assert!(
+        text.contains("11;rgb:abab/cdcd/efef"),
+        "expected OSC 11 background reply in {text:?}"
+    );
+    assert!(
+        text.contains("[?62;c"),
+        "expected DA1 sentinel reply in {text:?}"
+    );
+}
+
 #[test]
 fn runner_terminates_direct_and_shell_process_trees_on_timeout() {
     let direct_started = Instant::now();
@@ -172,6 +228,7 @@ fn runner_terminates_direct_and_shell_process_trees_on_timeout() {
         dimensions: default_dimensions(),
         timeout: TimeoutSetting::Limited(Duration::from_millis(200)),
         max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+        terminal_colors: None,
     };
 
     let direct_error = execute(&direct_config).expect_err("direct sleep should time out");
@@ -194,6 +251,7 @@ fn runner_terminates_direct_and_shell_process_trees_on_timeout() {
         dimensions: default_dimensions(),
         timeout: TimeoutSetting::Limited(Duration::from_millis(200)),
         max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+        terminal_colors: None,
     };
 
     let shell_error = execute(&shell_config).expect_err("shell sleep should time out");
@@ -220,6 +278,7 @@ fn runner_enforces_max_capture_bytes_limit() {
         dimensions: default_dimensions(),
         timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
         max_capture_bytes: 1024,
+        terminal_colors: None,
     };
 
     let error = execute(&config).expect_err("yes should hit capture limit");
@@ -246,6 +305,7 @@ fn runner_returns_clear_error_for_missing_executable() {
         dimensions: default_dimensions(),
         timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
         max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+        terminal_colors: None,
     };
 
     let error = execute(&config).expect_err("missing executable should fail");

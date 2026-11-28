@@ -1,3 +1,5 @@
+//! Outer canvas background parsing, gradient geometry, and canvas layout.
+
 mod gradient;
 mod parser;
 mod types;

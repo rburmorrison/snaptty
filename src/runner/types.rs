@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 
+use super::query::TerminalQueryColors;
 use crate::cli::{CommandInvocation, TimeoutSetting};
 use crate::config::{ResolvedConfig, SizingConfig};
 
@@ -80,6 +81,17 @@ pub struct RunnerConfig {
     pub timeout: TimeoutSetting,
     /// Maximum number of output bytes captured before aborting the child.
     pub max_capture_bytes: usize,
+    /// Optional theme foreground/background colors used to answer OSC 10/11 queries.
+    pub terminal_colors: Option<TerminalQueryColors>,
+}
+
+impl RunnerConfig {
+    /// Attaches theme colors so OSC 10/11 terminal queries receive matching RGB responses.
+    #[must_use]
+    pub const fn with_terminal_colors(mut self, colors: TerminalQueryColors) -> Self {
+        self.terminal_colors = Some(colors);
+        self
+    }
 }
 
 impl From<&ResolvedConfig> for RunnerConfig {
@@ -89,6 +101,7 @@ impl From<&ResolvedConfig> for RunnerConfig {
             dimensions: PtyDimensions::from(&resolved.sizing),
             timeout: resolved.execution.timeout,
             max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+            terminal_colors: None,
         }
     }
 }

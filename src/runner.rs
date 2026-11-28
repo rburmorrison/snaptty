@@ -1,8 +1,12 @@
+//! Cross-platform pseudo-terminal command execution.
+
 mod pty;
+mod query;
 mod types;
 
 use std::ffi::{OsStr, OsString};
 
+pub use query::TerminalQueryColors;
 pub use types::{
     ChildExitStatus, DEFAULT_MAX_CAPTURE_BYTES, EnvironmentVariable, PreparedCommand,
     PtyDimensions, RawCapture, RunnerConfig, TargetPlatform,
@@ -167,6 +171,7 @@ pub fn execute(config: &RunnerConfig) -> anyhow::Result<RawCapture> {
         config.dimensions,
         config.timeout,
         config.max_capture_bytes,
+        config.terminal_colors,
     )
 }
 

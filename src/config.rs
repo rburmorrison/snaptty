@@ -1,3 +1,5 @@
+//! Configuration file loading, bootstrapping, and precedence merging.
+
 mod io;
 mod types;
 

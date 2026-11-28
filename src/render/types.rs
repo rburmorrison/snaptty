@@ -1,5 +1,8 @@
 use std::num::NonZeroU16;
 
+use crate::background::ResolvedBackdrop;
+use crate::window::ShadowSpec;
+
 /// Bundled Nerd Font symbol fallback family name embedded in `SymbolsNerdFontMono-Regular.ttf`.
 pub const NERD_FONT_SYMBOLS_FAMILY: &str = "Symbols Nerd Font Mono";
 
@@ -96,6 +99,21 @@ fn quote_css_family(family: &str) -> String {
     format!("'{escaped}'")
 }
 
+/// Precomputed geometry allowing PNG rasterization to render the backdrop and drop shadow
+/// natively without running `resvg`'s full-canvas SVG `<feDropShadow>` filter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RasterShadowPlan {
+    pub backdrop: ResolvedBackdrop,
+    pub shadow: ShadowSpec,
+    pub window_origin_x_pixels: f64,
+    pub window_origin_y_pixels: f64,
+    pub frame_width_pixels: f64,
+    pub frame_height_pixels: f64,
+    pub corner_radius_pixels: f64,
+    /// Byte offset in [`RenderedSvg::xml`] where `<g clip-path="url(#window-clip)">` starts.
+    pub window_group_byte_offset: usize,
+}
+
 /// Pure SVG document output with logical pixel dimensions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderedSvg {
@@ -105,4 +123,5 @@ pub struct RenderedSvg {
     pub width_pixels: f64,
     /// Outer canvas height in logical pixels.
     pub height_pixels: f64,
+    pub(crate) raster_shadow_plan: Option<RasterShadowPlan>,
 }

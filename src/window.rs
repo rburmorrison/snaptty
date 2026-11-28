@@ -1,3 +1,5 @@
+//! Window chrome geometry and color resolution.
+
 mod generic;
 mod types;
 

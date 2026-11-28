@@ -8,6 +8,7 @@ use portable_pty::{
     ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system,
 };
 
+use super::query::{TerminalQueryColors, TerminalQueryResponder};
 use super::types::{ChildExitStatus, PreparedCommand, PtyDimensions, RawCapture};
 use crate::cli::TimeoutSetting;
 
@@ -37,6 +38,7 @@ pub(super) fn execute_prepared(
     dimensions: PtyDimensions,
     timeout: TimeoutSetting,
     max_capture_bytes: usize,
+    terminal_colors: Option<TerminalQueryColors>,
 ) -> anyhow::Result<RawCapture> {
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -72,9 +74,7 @@ pub(super) fn execute_prepared(
         .context("Failed to open PTY input writer")?;
 
     #[cfg(unix)]
-    send_unix_eof(writer, eof_byte);
-    #[cfg(not(unix))]
-    drop(writer);
+    let writer = send_unix_eof(writer, eof_byte);
 
     let mut handles = ProcessHandles {
         killer: child.clone_killer(),
@@ -84,7 +84,13 @@ pub(super) fn execute_prepared(
     };
 
     let (tx, rx) = mpsc::channel();
-    let reader_handle = spawn_reader_thread(reader, max_capture_bytes, tx.clone());
+    let reader_handle = spawn_reader_thread(
+        reader,
+        writer,
+        max_capture_bytes,
+        terminal_colors,
+        tx.clone(),
+    );
     let waiter_handle = spawn_waiter_thread(child, tx);
 
     let (child_result, reader_outcome) = wait_for_completion(
@@ -147,28 +153,42 @@ fn configure_unix_no_echo(master: &dyn MasterPty) -> u8 {
 }
 
 #[cfg(unix)]
-fn send_unix_eof(mut writer: Box<dyn Write + Send>, eof_byte: u8) {
+fn send_unix_eof(mut writer: Box<dyn Write + Send>, eof_byte: u8) -> Box<dyn Write + Send> {
     if writer.write_all(&[eof_byte]).is_ok() {
         let _ = writer.flush();
     }
 
-    drop(writer);
+    writer
 }
 
 fn spawn_reader_thread(
     mut reader: Box<dyn Read + Send>,
+    mut writer: Box<dyn Write + Send>,
     max_capture_bytes: usize,
+    terminal_colors: Option<TerminalQueryColors>,
     sender: mpsc::Sender<RunnerEvent>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let outcome = read_pty_output(&mut *reader, max_capture_bytes);
+        let outcome = read_pty_output(
+            &mut *reader,
+            &mut *writer,
+            max_capture_bytes,
+            terminal_colors,
+        );
+        drop(writer);
         let _ = sender.send(RunnerEvent::ReaderFinished(outcome));
     })
 }
 
-fn read_pty_output(reader: &mut dyn Read, max_capture_bytes: usize) -> ReaderOutcome {
+fn read_pty_output(
+    reader: &mut dyn Read,
+    writer: &mut dyn Write,
+    max_capture_bytes: usize,
+    terminal_colors: Option<TerminalQueryColors>,
+) -> ReaderOutcome {
     let mut captured = Vec::new();
     let mut buffer = [0_u8; READER_BUFFER_SIZE];
+    let mut responder = TerminalQueryResponder::new(terminal_colors);
 
     loop {
         match reader.read(&mut buffer) {
@@ -182,6 +202,11 @@ fn read_pty_output(reader: &mut dyn Read, max_capture_bytes: usize) -> ReaderOut
 
                 if let Some(chunk) = buffer.get(..bytes_read) {
                     captured.extend_from_slice(chunk);
+
+                    let reply = responder.feed(chunk);
+                    if !reply.is_empty() && writer.write_all(&reply).is_ok() {
+                        let _ = writer.flush();
+                    }
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}

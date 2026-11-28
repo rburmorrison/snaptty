@@ -2,10 +2,13 @@ use std::num::NonZeroU8;
 use std::sync::Arc;
 
 use anyhow::Context as _;
+use png::{BitDepth, ColorType, Compression, Encoder, Filter};
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{Options, Tree};
 
 use super::fonts::LoadedFonts;
+use super::shadow;
+use super::svg::build_window_only_svg;
 use super::types::RenderedSvg;
 
 /// Selects which pixel buffers [`rasterize_image`] returns alongside encoded PNG bytes.
@@ -49,10 +52,18 @@ pub fn rasterize_image(
         ..Options::default()
     };
 
-    let tree =
-        Tree::from_str(&svg.xml, &options).context("Failed to parse generated SVG document")?;
-
     let scale = f32::from(scale_factor.get());
+    let (tree, shadow_plan) = if let Some(plan) = svg.raster_shadow_plan.as_ref() {
+        let window_only_xml = build_window_only_svg(svg, plan);
+        let tree = Tree::from_str(&window_only_xml, &options)
+            .context("Failed to parse generated window SVG document")?;
+        (tree, Some(plan))
+    } else {
+        let tree =
+            Tree::from_str(&svg.xml, &options).context("Failed to parse generated SVG document")?;
+        (tree, None)
+    };
+
     let svg_size = tree.size();
     let pixel_width = positive_pixel_dimension(svg_size.width() * scale)
         .context("Rendered PNG width must be positive and finite")?;
@@ -63,18 +74,29 @@ pub fn rasterize_image(
         format!("Failed to allocate {pixel_width}x{pixel_height} RGBA pixmap for PNG output")
     })?;
 
+    if let Some(plan) = shadow_plan {
+        shadow::paint_backdrop(
+            &mut pixmap,
+            &plan.backdrop,
+            svg.width_pixels,
+            svg.height_pixels,
+            scale,
+        );
+        shadow::paint_drop_shadow(&mut pixmap, plan, scale);
+    }
+
     resvg::render(
         &tree,
         Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
 
-    let png_bytes = pixmap
-        .encode_png()
+    let straight_rgba = demultiply_rgba_pixels(&pixmap);
+    let png_bytes = encode_png_fast(pixel_width, pixel_height, &straight_rgba)
         .context("Failed to encode rasterized image as PNG")?;
     let straight_rgba_bytes = match pixel_output {
         PixelOutput::PngOnly => None,
-        PixelOutput::PngAndStraightRgba => Some(demultiply_rgba_pixels(&pixmap)),
+        PixelOutput::PngAndStraightRgba => Some(straight_rgba),
     };
 
     Ok(RasterizedImage {
@@ -83,6 +105,26 @@ pub fn rasterize_image(
         height_pixels: pixel_height,
         straight_rgba_bytes,
     })
+}
+
+fn encode_png_fast(width: u32, height: u32, straight_rgba: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let mut png_bytes = Vec::with_capacity(straight_rgba.len() / 8 + 1024);
+    {
+        let mut encoder = Encoder::new(&mut png_bytes, width, height);
+        encoder.set_color(ColorType::Rgba);
+        encoder.set_depth(BitDepth::Eight);
+        encoder.set_compression(Compression::Fast);
+        encoder.set_filter(Filter::Sub);
+
+        let mut writer = encoder
+            .write_header()
+            .context("Failed to write PNG header")?;
+        writer
+            .write_image_data(straight_rgba)
+            .context("Failed to write PNG pixel data")?;
+    }
+
+    Ok(png_bytes)
 }
 
 /// Rasterizes a [`RenderedSvg`] into PNG bytes at `scale_factor` using `resvg` and `fonts`.
