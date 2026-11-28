@@ -114,7 +114,7 @@ snaptty -o build.svg -c -- cargo test
 | `--window-theme <NAME>` | `generic` | Window chrome theme (`generic`, `macos`, `windows`, `linux`). |
 | `--window-mode <MODE>` | `auto` | Window chrome variant: `auto`, `light`, or `dark`. |
 | `--theme <NAME_OR_PATH>` | bundled default | Kitty color theme name or path to a `.conf` file. |
-| `--background <SPEC>` | `transparent` | Outer canvas backdrop (`transparent`, hex color, or linear gradient). |
+| `--background <SPEC>` / `--no-background` | `transparent` | Outer canvas backdrop (`transparent`, hex color `#RGB`/`#RGBA`/`#RRGGBB`/`#RRGGBBAA`, or CSS `linear-gradient(...)`). `--no-background` resets to `transparent` to override `config.toml`. |
 | `--padding <PX>` | `24` | Outer canvas margin around the window (room for drop shadow). |
 | `--shadow` / `--no-shadow` | on | Enable or disable the window drop shadow (`--shadow` overrides `config.toml`). |
 | `--font <NAME_OR_PATH>` | bundled JetBrains Mono | Font family name or path to a `.ttf`/`.otf` font file. |
@@ -272,7 +272,11 @@ In keeping with the repository's core architectural guideline—**pure logic ove
      - Titlebar height, padding, corner radius, border stroke, shadow parameters, button icons/positions, and title alignment.
      - Light and dark chrome palettes tuned to complement arbitrary Kitty terminal backgrounds.
 
-6. **`render` (SVG Core + `resvg` Rasterizer Edge)**:
+6. **`background` (Pure Core)**:
+   - Parses `transparent`, hex RGBA colors (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`), and CSS `linear-gradient(...)` (angles in `deg`/`rad`/`grad`/`turn` or `to <side/corner>` keywords, plus 2+ stops with optional `%` positions and CSS stop interpolation/monotonic clamping).
+   - Projects gradient lines onto the outer canvas using CSS Images Level 3 geometry (including aspect-aware magic-corner directions) and computes uniform canvas dimensions (`frame + 2 * padding`) and optional drop shadow configuration.
+
+7. **`render` (SVG Core + `resvg` Rasterizer Edge)**:
    - **SVG Builder (Pure Core)**:
      - Single source of truth for both `.svg` and `.png` outputs.
      - Emits outer canvas (`background`, `padding`), window drop shadow filter, window chrome, titlebar, terminal viewport, cell backgrounds, text runs, and optional truncation footer.
@@ -283,7 +287,7 @@ In keeping with the repository's core architectural guideline—**pure logic ove
      - Loads the bundled default monospace font (e.g., JetBrains Mono via `include_bytes!`) into `fontdb`, plus any user `--font` file or system font fallback.
      - Parses the generated SVG with `usvg` and renders to a `tiny-skia` pixmap via `resvg` scaled by `--scale` (default `2`), encoding the result as PNG.
 
-7. **`clipboard` (Cross-Platform Edge)**:
+8. **`clipboard` (Cross-Platform Edge)**:
    - Copies the rendered PNG image directly to the primary system clipboard:
      - **macOS**: native pasteboard via `arboard`.
      - **Windows**: native Win32 clipboard via `arboard`.
@@ -331,7 +335,7 @@ Track implementation progress by updating these checklists as milestones are com
 - [ ] `macos`, `windows` (Windows Terminal), and `linux` (GNOME/Adwaita) window themes, each with light and dark variants.
 - [ ] Curated pack of popular bundled Kitty themes (e.g., Catppuccin, Tokyo Night, Dracula, Gruvbox, Nord, Solarized, One Dark/Light) (`~/.config/kitty/themes` discovery implemented).
 - [ ] Vector primitives for Unicode box-drawing and block characters (`U+2500`–`U+259F`).
-- [ ] `--background` solid colors and gradients, `--padding`, `--no-shadow`.
+- [ ] `--background` solid colors and gradients, `--padding`, `--no-shadow` *(pure parsing, CSS gradient geometry, canvas layout, and `--no-background` implemented; SVG/PNG painting pending `render` module)*.
 - [x] `--list-themes` and `--list-window-themes` discovery commands.
 
 ### Milestone 4 — Future Enhancements (Post-v1)

@@ -289,7 +289,9 @@ mod tests {
         assert_eq!(parsed.scale, NonZeroU8::new(3));
         assert_eq!(
             parsed.background,
-            Some(BackgroundSpec::HexColor(String::from("#1a1b26")))
+            Some(BackgroundSpec::Solid(crate::background::RgbaColor::new(
+                0x1a, 0x1b, 0x26, 0xff
+            )))
         );
         assert_eq!(parsed.padding, Some(32));
         assert_eq!(parsed.shadow, Some(false));
@@ -313,6 +315,8 @@ mod tests {
             "font = \"  \"",
             "timeout = \"30\"",
             "background = \"red\"",
+            "background = \"linear-gradient(#000)\"",
+            "background = \"linear-gradient(45px, #000, #fff)\"",
             "max_rows = 0",
             "max_columns = 0",
             "font_size = 0",
@@ -447,6 +451,7 @@ mod tests {
         let mut hidden_cli = parse_capture_cli(&[
             "-o",
             "out.png",
+            "--no-background",
             "--no-prompt",
             "--no-shadow",
             "--ignore-exit-code",
@@ -455,9 +460,24 @@ mod tests {
         ]);
         hidden_cli.config_source = ConfigSource::Disabled;
         let resolved_hidden = resolve_config(hidden_cli, enabled_file);
+        assert_eq!(
+            resolved_hidden.styling.background,
+            BackgroundSpec::Transparent
+        );
         assert_eq!(resolved_hidden.prompt, PromptDisplay::Hidden);
         assert!(!resolved_hidden.styling.show_shadow);
         assert!(resolved_hidden.execution.ignore_exit_code);
+    }
+
+    #[test]
+    fn no_background_cli_flag_overrides_configured_background() {
+        let configured =
+            parse_config_toml("background = \"linear-gradient(135deg, #111, #222)\"\n")
+                .expect("configured background parses");
+        let cli_override = parse_capture_cli(&["-o", "out.png", "--no-background", "--", "ls"]);
+
+        let resolved = resolve_config(cli_override, configured);
+        assert_eq!(resolved.styling.background, BackgroundSpec::Transparent);
     }
 
     #[test]

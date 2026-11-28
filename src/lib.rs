@@ -1,3 +1,5 @@
+/// Outer canvas background parsing, gradient geometry, and canvas layout.
+pub mod background;
 /// Command-line interface parsing and validation.
 pub mod cli;
 /// Configuration file loading, bootstrapping, and precedence merging.
@@ -29,11 +31,17 @@ pub fn run() -> anyhow::Result<ExitCode> {
             let file_config = config::load_config(&options.config_source)?;
             let resolved = config::resolve_config(*options, file_config);
             let loaded_theme = theme::load_theme(&resolved.styling.theme)?;
-            let _window_chrome = window::resolve_window_chrome(
+            let window_chrome = window::resolve_window_chrome(
                 resolved.styling.window_theme,
                 resolved.styling.window_mode,
                 &loaded_theme.palette,
             )?;
+            let _canvas_style = background::resolve_canvas_style(
+                &resolved.styling.background,
+                resolved.styling.padding_pixels,
+                resolved.styling.show_shadow,
+                &window_chrome,
+            );
 
             let runner_config = runner::RunnerConfig::from(&resolved);
             let capture = runner::execute(&runner_config)?;

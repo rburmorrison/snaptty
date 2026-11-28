@@ -7,6 +7,8 @@ use anyhow::Context as _;
 use clap::ValueEnum;
 use serde::Deserialize;
 
+pub use crate::background::BackgroundSpec;
+
 /// Supported rendered output file formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormat {
@@ -83,85 +85,6 @@ impl<'de> Deserialize<'de> for TimeoutSetting {
         let raw = String::deserialize(deserializer)?;
         Self::from_str(&raw).map_err(serde::de::Error::custom)
     }
-}
-
-/// Outer canvas backdrop specification.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BackgroundSpec {
-    /// Transparent canvas behind the window frame.
-    Transparent,
-    /// Hexadecimal color (`#RGB`, `#RRGGBB`, or `#RRGGBBAA`).
-    HexColor(String),
-    /// CSS-style `linear-gradient(...)` backdrop specification.
-    LinearGradient(String),
-}
-
-impl FromStr for BackgroundSpec {
-    type Err = anyhow::Error;
-
-    fn from_str(input: &str) -> anyhow::Result<Self> {
-        let trimmed = input.trim();
-        if trimmed.is_empty() {
-            anyhow::bail!("Background specification cannot be empty");
-        }
-
-        if trimmed.eq_ignore_ascii_case("transparent") {
-            return Ok(Self::Transparent);
-        }
-
-        if let Some(hex_digits) = trimmed.strip_prefix('#') {
-            let valid_length = matches!(hex_digits.len(), 3 | 6 | 8);
-            let valid_digits = hex_digits
-                .chars()
-                .all(|character| character.is_ascii_hexdigit());
-            if valid_length && valid_digits {
-                return Ok(Self::HexColor(trimmed.to_owned()));
-            }
-
-            anyhow::bail!(
-                "Invalid hex color `{trimmed}`. Expected `#RGB`, `#RRGGBB`, or `#RRGGBBAA`"
-            );
-        }
-
-        if let Some(gradient_body) = strip_ascii_prefix_and_suffix(trimmed, "linear-gradient(", ")")
-        {
-            if gradient_body.trim().is_empty() {
-                anyhow::bail!(
-                    "Invalid background `{trimmed}`. `linear-gradient(...)` cannot be empty"
-                );
-            }
-
-            return Ok(Self::LinearGradient(trimmed.to_owned()));
-        }
-
-        anyhow::bail!(
-            "Invalid background `{trimmed}`. Expected `transparent`, a hex color (`#RGB`, `#RRGGBB`, or `#RRGGBBAA`), or `linear-gradient(...)`"
-        )
-    }
-}
-
-impl<'de> Deserialize<'de> for BackgroundSpec {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        Self::from_str(&raw).map_err(serde::de::Error::custom)
-    }
-}
-
-fn strip_ascii_prefix_and_suffix<'a>(
-    value: &'a str,
-    prefix: &str,
-    suffix: &str,
-) -> Option<&'a str> {
-    let head = value.get(..prefix.len())?;
-    if !head.eq_ignore_ascii_case(prefix) {
-        return None;
-    }
-
-    let without_prefix = value.get(prefix.len()..)?;
-    without_prefix.strip_suffix(suffix)
 }
 
 /// Terminal dimension override along a single axis.

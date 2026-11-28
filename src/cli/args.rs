@@ -178,8 +178,12 @@ pub(super) struct StylingArgs {
     pub(super) theme: Option<String>,
 
     /// Outer canvas backdrop (`transparent`, hex color, or `linear-gradient(...)`)
-    #[arg(long, value_name = "SPEC")]
+    #[arg(long, value_name = "SPEC", conflicts_with = "no_background")]
     pub(super) background: Option<BackgroundSpec>,
+
+    /// Use a transparent outer canvas backdrop (overrides config.toml)
+    #[arg(long, conflicts_with = "background")]
+    pub(super) no_background: bool,
 
     /// Outer canvas margin around the window in logical pixels
     #[arg(long, value_name = "PX", allow_negative_numbers = true)]

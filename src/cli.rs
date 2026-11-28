@@ -75,7 +75,7 @@ fn validate(raw: RawArgs) -> Result<Action, clap::Error> {
         window_theme: raw.styling.window_theme,
         window_mode: raw.styling.window_mode,
         theme: raw.styling.theme,
-        background: raw.styling.background,
+        background: resolve_background(raw.styling.background, raw.styling.no_background),
         padding_pixels: raw.styling.padding,
         show_shadow: resolve_toggle(raw.styling.shadow, raw.styling.no_shadow),
         font: raw.styling.font,
@@ -216,6 +216,17 @@ fn resolve_config_source(args: ConfigDiscoveryArgs) -> ConfigSource {
         ConfigSource::File(path)
     } else {
         ConfigSource::Default
+    }
+}
+
+fn resolve_background(
+    background: Option<BackgroundSpec>,
+    no_background: bool,
+) -> Option<BackgroundSpec> {
+    if no_background {
+        Some(BackgroundSpec::Transparent)
+    } else {
+        background
     }
 }
 
@@ -612,9 +623,11 @@ mod tests {
         assert_eq!(styled.theme, Some(String::from("catppuccin-mocha")));
         assert_eq!(
             styled.background,
-            Some(BackgroundSpec::LinearGradient(String::from(
+            Some(
                 "linear-gradient(135deg, #667eea, #764ba2)"
-            )))
+                    .parse::<BackgroundSpec>()
+                    .expect("valid gradient")
+            )
         );
         assert_eq!(styled.padding_pixels, Some(0));
         assert_eq!(styled.show_shadow, Some(false));
@@ -626,14 +639,29 @@ mod tests {
         let overrides = parse_capture(&[
             "-o",
             "a.png",
+            "--no-background",
             "--shadow",
             "--no-ignore-exit-code",
             "--",
             "ls",
         ]);
+        assert_eq!(overrides.background, Some(BackgroundSpec::Transparent));
         assert_eq!(overrides.show_shadow, Some(true));
         assert_eq!(overrides.ignore_exit_code, Some(false));
 
+        assert_eq!(
+            parse_err(&[
+                "-o",
+                "a.png",
+                "--background",
+                "#000000",
+                "--no-background",
+                "--",
+                "ls"
+            ])
+            .kind(),
+            ErrorKind::ArgumentConflict
+        );
         assert_eq!(
             parse_err(&["-o", "a.png", "--shadow", "--no-shadow", "--", "ls"]).kind(),
             ErrorKind::ArgumentConflict
@@ -673,6 +701,8 @@ mod tests {
 
     #[test]
     fn background_spec_parser_accepts_valid_and_rejects_invalid_specs() {
+        use crate::background::{GradientDirection, GradientStop, LinearGradientSpec, RgbaColor};
+
         assert_eq!(
             "TRANSPARENT"
                 .parse::<BackgroundSpec>()
@@ -681,27 +711,59 @@ mod tests {
         );
         assert_eq!(
             "#abc".parse::<BackgroundSpec>().expect("short hex"),
-            BackgroundSpec::HexColor(String::from("#abc"))
+            BackgroundSpec::Solid(RgbaColor::new(0xaa, 0xbb, 0xcc, 0xff))
+        );
+        assert_eq!(
+            "#abc8".parse::<BackgroundSpec>().expect("short hexa"),
+            BackgroundSpec::Solid(RgbaColor::new(0xaa, 0xbb, 0xcc, 0x88))
         );
         assert_eq!(
             "#1e1e2e".parse::<BackgroundSpec>().expect("hex"),
-            BackgroundSpec::HexColor(String::from("#1e1e2e"))
+            BackgroundSpec::Solid(RgbaColor::new(0x1e, 0x1e, 0x2e, 0xff))
         );
         assert_eq!(
             "#1e1e2eff".parse::<BackgroundSpec>().expect("hexa"),
-            BackgroundSpec::HexColor(String::from("#1e1e2eff"))
+            BackgroundSpec::Solid(RgbaColor::new(0x1e, 0x1e, 0x2e, 0xff))
         );
         assert_eq!(
             "LINEAR-GRADIENT(to right, #000, #fff)"
                 .parse::<BackgroundSpec>()
                 .expect("gradient"),
-            BackgroundSpec::LinearGradient(String::from("LINEAR-GRADIENT(to right, #000, #fff)"))
+            BackgroundSpec::LinearGradient(
+                LinearGradientSpec::new(
+                    GradientDirection::ToRight,
+                    vec![
+                        GradientStop {
+                            color: RgbaColor::new(0, 0, 0, 0xff),
+                            position: None,
+                        },
+                        GradientStop {
+                            color: RgbaColor::new(0xff, 0xff, 0xff, 0xff),
+                            position: None,
+                        },
+                    ],
+                )
+                .expect("valid gradient")
+            )
         );
 
-        for invalid in ["", "#12", "#12345", "#zzzzzz", "linear-gradient()", "red"] {
+        for invalid in [
+            "",
+            "#12",
+            "#12345",
+            "#zzzzzz",
+            "linear-gradient()",
+            "linear-gradient(135deg, #fff)",
+            "linear-gradient(45px, #000, #fff)",
+            "red",
+        ] {
             assert!(
                 invalid.parse::<BackgroundSpec>().is_err(),
                 "expected `{invalid}` to fail"
+            );
+            assert_eq!(
+                parse_err(&["-o", "a.png", "--background", invalid, "--", "ls"]).kind(),
+                ErrorKind::ValueValidation
             );
         }
     }
