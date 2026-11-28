@@ -5,6 +5,7 @@ snaptty is a CLI tool that creates styled screenshots from CLI commands.
 ## Repository Rules
 
 - Read `docs/design.md` before starting any task, and update its implementation status as work progresses.
+- Update `THIRD_PARTY_NOTICES.md` with upstream attribution and required license text whenever adding, updating, or removing bundled third-party assets (such as color themes or fonts).
 - Add, remove, and upgrade dependencies with `cargo add`, `cargo remove`, and `cargo update`, not by hand-editing manifests or lockfiles.
 - Keep core logic and decisions pure over ordinary values, with I/O and state changes at the edges.
 - Prefer concrete named types and explicit variants over positional tuples, untyped maps, or magic strings, and use full-word domain names (with units where they matter).
