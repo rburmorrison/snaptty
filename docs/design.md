@@ -68,7 +68,7 @@ snaptty -o build.svg -c -- cargo test
 | Flag | Default | Description |
 | --- | --- | --- |
 | `-- <COMMAND...>` | *(required)* | Command and arguments executed directly via `argv` (no intermediate shell interpolation). `--` is optional when the command does not start with `-`, though recommended for clarity. |
-| `--shell[=<SHELL>]` | off | Execute the command through a system shell (`$SHELL -c` / `sh -c` on Unix; `pwsh`/`cmd` on Windows) instead of direct `argv` execution. Use `--shell=<SHELL>` to specify a shell executable. |
+| `--shell[=<SHELL>]` | off | Execute a single command string through a system shell (`$SHELL -c` / `sh -c` on Unix; `pwsh`/`cmd` on Windows) instead of direct `argv` execution. Use `--shell=<SHELL>` to specify a shell executable. |
 | `--timeout <DURATION>` | `30s` | Maximum execution time before terminating the child process (`0` disables the timeout). |
 | `--ignore-exit-code` / `--no-ignore-exit-code` | off | Exit `0` even if the executed command exits with a non-zero status (or explicitly propagate it to override `config.toml`). |
 
@@ -241,10 +241,10 @@ In keeping with the repository's core architectural guideline—**pure logic ove
 
 2. **`runner` (PTY Execution Edge)**:
    - Uses `portable-pty` for cross-platform PTY allocation (Unix PTYs + Windows ConPTY).
-   - Configures environment variables (`TERM=xterm-256color`, `COLORTERM=truecolor`) so CLI tools emit rich ANSI color and formatting.
-   - Sizes the PTY to the resolved column width (`columns` or `max_columns`) and a generous capture height so output flows naturally without premature scrolling.
-   - Closes stdin / sends EOF so interactive prompts do not block; enforces `--timeout` by terminating the child process tree when exceeded.
-   - Captures the raw byte stream and exit status into an ordinary `RawCapture` struct.
+   - Configures environment variables (`TERM=xterm-256color`, `COLORTERM=truecolor`, `PAGER=cat`, `GIT_PAGER=cat`, `GIT_TERMINAL_PROMPT=0`) so CLI tools emit rich ANSI color and formatting without launching interactive pagers.
+   - Initializes the PTY to the resolved column width (`columns` or `max_columns`) and resolved row height (`rows` or `max_rows`), while streaming all output bytes cleanly.
+   - Disables PTY echo and sends EOF on Unix (and closes the PTY writer) so interactive stdin prompts do not block; enforces `--timeout` by terminating the child process group/tree when exceeded.
+   - Enforces a safety byte cap (`16 MiB`) and captures the raw byte stream and exit status into an ordinary `RawCapture` struct.
 
 3. **`terminal` (Pure Core)**:
    - Feeds `RawCapture.bytes` into an in-memory VT100/ANSI terminal parser (e.g., `vt100` or `alacritty_terminal`/`vte`).
@@ -304,7 +304,7 @@ In keeping with the repository's core architectural guideline—**pure logic ove
 | **WSL clipboard isolation** | X11/Wayland inside WSL doesn't always sync images to the Windows host clipboard. | Detect WSL explicitly and write directly to the Windows primary clipboard via Windows interop (`powershell.exe` / Win32 helper), falling back to WSLg Wayland only if interop is disabled. |
 | **Color emoji & mixed fallback glyphs in `resvg`** | `resvg`/`usvg` has limited color emoji support and requires explicit font family matching. | Bundle a high-coverage monospace font (JetBrains Mono), enable system fallback in `fontdb`, draw box-drawing/block characters as vector geometry, and document color emoji limitations clearly. |
 | **Hanging interactive commands** | Commands waiting on stdin (e.g., `sudo`, pagers, prompts) hang agents/CI. | Close stdin (EOF) by default, set `PAGER=cat` or let PTY sizing/EOF resolve cleanly, and enforce a default `30s` `--timeout`. |
-| **Dynamic resizing vs. PTY reflow** | Commands query terminal size at startup, before `snaptty` knows output height. | Pass target width (`columns` or `max_columns`) to the PTY immediately so wrapping is accurate; use a tall virtual capture buffer height and crop/shrink vertically after command completion. |
+| **Dynamic resizing vs. PTY reflow** | Commands query terminal size at startup, before `snaptty` knows output height. | Pass the resolved dimensions (`columns` × `rows`) to the PTY immediately so wrapping and viewport queries are accurate; all output bytes still stream through and are cropped/shrunk vertically by the VT100 parser after command completion. |
 | **Read-only config directories** | First-run `config.toml` creation could fail in sandboxed containers. | Treat config auto-creation as best-effort; log a debug/warning note on failure without aborting screenshot generation. |
 
 ---
@@ -316,7 +316,7 @@ Track implementation progress by updating these checklists as milestones are com
 ### Milestone 1 — Core Pipeline & MVP
 - [x] CLI argument parsing (`clap`) defining the full v1 CLI surface (`--output`, `--format`, `--clipboard`, `--shell`, `--timeout`, `--ignore-exit-code`, `--rows`, `--columns`, `--max-rows`, `--max-columns`, `--prompt`/`--no-prompt`, `--title`/`--no-title`, `--theme`, `--window-theme`, `--window-mode`, `--background`, `--padding`, `--shadow`/`--no-shadow`, `--font`, `--font-size`, `--scale`, `--config`, `--no-config`, `--list-themes`, `--list-window-themes`).
 - [x] First-run auto-generated commented `config.toml` and config merging.
-- [ ] Cross-platform PTY execution (`portable-pty`), EOF on stdin, non-zero exit code preservation, and `--timeout`.
+- [x] Cross-platform PTY execution (`portable-pty`), EOF on stdin, non-zero exit code preservation, and `--timeout`.
 - [ ] Pure VT100/ANSI screen extraction, adaptive shrinking / static sizing, and top-down truncation with indicator.
 - [ ] Kitty `.conf` parser + bundled default dark and light themes + automatic luminance detection.
 - [ ] `generic` window theme (light and dark variants).
@@ -325,7 +325,7 @@ Track implementation progress by updating these checklists as milestones are com
 ### Milestone 2 — Clipboard & Shell Execution
 - [ ] `--clipboard` support across macOS, Windows, Linux (X11 & Wayland with persistence), and WSL (Windows primary clipboard bridge).
 - [ ] Combined `--output` + `--clipboard` workflow.
-- [ ] `--shell` execution mode for shell pipelines/expansions.
+- [x] `--shell` execution mode for shell pipelines/expansions.
 
 ### Milestone 3 — Platform Window Themes & Visual Polish
 - [ ] `macos`, `windows` (Windows Terminal), and `linux` (GNOME/Adwaita) window themes, each with light and dark variants.

@@ -173,6 +173,16 @@ pub enum DimensionConstraint {
     Max(NonZeroU16),
 }
 
+impl DimensionConstraint {
+    /// Returns the underlying cell count for either a fixed or maximum bound.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        match self {
+            Self::Fixed(value) | Self::Max(value) => value.get(),
+        }
+    }
+}
+
 /// CLI override for the synthetic command prompt line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptOverride {
@@ -229,8 +239,8 @@ pub enum CommandInvocation {
     Shell {
         /// Shell executable to invoke.
         shell: ShellProgram,
-        /// Command tokens passed to the shell.
-        command_tokens: Vec<String>,
+        /// Raw command string passed to the shell.
+        command: String,
     },
 }
 

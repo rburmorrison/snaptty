@@ -152,8 +152,15 @@ fn resolve_command(
     }
 
     if let Some(shell_override) = shell_flag {
-        let all_tokens_empty = target_command.iter().all(|token| token.trim().is_empty());
-        if all_tokens_empty {
+        if target_command.len() > 1 {
+            return Err(cli_error(
+                ErrorKind::TooManyValues,
+                "Option --shell expects a single command string (e.g. `snaptty -o out.png --shell -- \"ls -la\"`). Omit `--shell` to pass arguments directly",
+            ));
+        }
+
+        let command = target_command.into_iter().next().unwrap_or_default();
+        if command.trim().is_empty() {
             return Err(cli_error(
                 ErrorKind::ValueValidation,
                 "Target command cannot be empty",
@@ -162,10 +169,7 @@ fn resolve_command(
 
         let shell = shell_override.map_or(ShellProgram::Default, ShellProgram::Custom);
 
-        return Ok(CommandInvocation::Shell {
-            shell,
-            command_tokens: target_command,
-        });
+        return Ok(CommandInvocation::Shell { shell, command });
     }
 
     let mut tokens = target_command.into_iter();
@@ -404,16 +408,16 @@ mod tests {
             default_shell.command,
             CommandInvocation::Shell {
                 shell: ShellProgram::Default,
-                command_tokens: vec![String::from("echo hi | cat")],
+                command: String::from("echo hi | cat"),
             }
         );
 
-        let shell_without_separator = parse_capture(&["-o", "a.png", "--shell", "ls", "-la"]);
+        let shell_without_separator = parse_capture(&["-o", "a.png", "--shell", "ls"]);
         assert_eq!(
             shell_without_separator.command,
             CommandInvocation::Shell {
                 shell: ShellProgram::Default,
-                command_tokens: vec![String::from("ls"), String::from("-la")],
+                command: String::from("ls"),
             }
         );
 
@@ -422,9 +426,32 @@ mod tests {
             custom_shell.command,
             CommandInvocation::Shell {
                 shell: ShellProgram::Custom(PathBuf::from("/bin/zsh")),
-                command_tokens: vec![String::from("echo hi")],
+                command: String::from("echo hi"),
             }
         );
+
+        let multiple_tokens_without_separator = parse_err(&["-o", "a.png", "--shell", "ls", "-la"]);
+        assert_eq!(
+            multiple_tokens_without_separator.kind(),
+            ErrorKind::TooManyValues
+        );
+
+        let multiple_tokens_with_separator = parse_err(&[
+            "-o",
+            "a.png",
+            "--shell",
+            "--",
+            "grep",
+            "one two three",
+            "file.txt",
+        ]);
+        assert_eq!(
+            multiple_tokens_with_separator.kind(),
+            ErrorKind::TooManyValues
+        );
+
+        let empty_shell_command = parse_err(&["-o", "a.png", "--shell", "--", "   "]);
+        assert_eq!(empty_shell_command.kind(), ErrorKind::ValueValidation);
 
         let empty_shell = parse_err(&["-o", "a.png", "--shell=", "--", "ls"]);
         assert_eq!(empty_shell.kind(), ErrorKind::InvalidValue);

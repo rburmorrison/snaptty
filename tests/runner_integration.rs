@@ -1,0 +1,361 @@
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use snaptty::cli::{CommandInvocation, ShellProgram, TimeoutSetting};
+use snaptty::runner::{DEFAULT_MAX_CAPTURE_BYTES, PtyDimensions, RunnerConfig, execute};
+
+const fn default_dimensions() -> PtyDimensions {
+    PtyDimensions {
+        rows: 40,
+        columns: 100,
+    }
+}
+
+const fn snaptty_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_snaptty")
+}
+
+#[test]
+fn runner_captures_direct_command_output_and_exit_code() {
+    let config = RunnerConfig {
+        command: CommandInvocation::Direct {
+            program: String::from("sh"),
+            arguments: vec![
+                String::from("-c"),
+                String::from("printf 'hello snaptty\\n'"),
+            ],
+        },
+        dimensions: default_dimensions(),
+        timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
+        max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+    };
+
+    let capture = execute(&config).expect("direct command succeeds");
+    assert_eq!(capture.exit_status.exit_code, 0);
+    assert_eq!(capture.exit_status.signal, None);
+
+    let text = String::from_utf8_lossy(&capture.bytes);
+    assert!(
+        text.contains("hello snaptty"),
+        "unexpected output: {text:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn runner_configures_real_pty_environment_and_dimensions() {
+    let config = RunnerConfig {
+        command: CommandInvocation::Direct {
+            program: String::from("sh"),
+            arguments: vec![
+                String::from("-c"),
+                String::from(
+                    "[ -t 1 ] && echo TTY_OK; \
+                     echo TERM=$TERM; \
+                     echo COLORTERM=$COLORTERM; \
+                     echo PAGER=$PAGER; \
+                     echo GIT_PAGER=$GIT_PAGER; \
+                     echo GIT_TERMINAL_PROMPT=$GIT_TERMINAL_PROMPT; \
+                     stty size",
+                ),
+            ],
+        },
+        dimensions: PtyDimensions {
+            rows: 27,
+            columns: 93,
+        },
+        timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
+        max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+    };
+
+    let capture = execute(&config).expect("tty check succeeds");
+    assert!(capture.exit_status.is_success());
+
+    let text = String::from_utf8_lossy(&capture.bytes);
+    assert!(
+        text.contains("TTY_OK"),
+        "expected stdout to be a TTY: {text:?}"
+    );
+    assert!(text.contains("TERM=xterm-256color"), "{text:?}");
+    assert!(text.contains("COLORTERM=truecolor"), "{text:?}");
+    assert!(text.contains("PAGER=cat"), "{text:?}");
+    assert!(text.contains("GIT_PAGER=cat"), "{text:?}");
+    assert!(text.contains("GIT_TERMINAL_PROMPT=0"), "{text:?}");
+    assert!(
+        text.contains("27 93"),
+        "expected 27x93 PTY size in {text:?}"
+    );
+}
+
+#[test]
+fn runner_executes_shell_pipelines() {
+    let config = RunnerConfig {
+        command: CommandInvocation::Shell {
+            shell: ShellProgram::Default,
+            command: String::from("echo hello | tr a-z A-Z"),
+        },
+        dimensions: default_dimensions(),
+        timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
+        max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+    };
+
+    let capture = execute(&config).expect("shell pipeline succeeds");
+    assert!(capture.exit_status.is_success());
+
+    let text = String::from_utf8_lossy(&capture.bytes);
+    assert!(text.contains("HELLO"), "unexpected shell output: {text:?}");
+}
+
+#[test]
+fn runner_preserves_grouped_arguments_in_direct_mode() {
+    let config = RunnerConfig {
+        command: CommandInvocation::Direct {
+            program: String::from("sh"),
+            arguments: vec![
+                String::from("-c"),
+                String::from("printf '<%s>' \"$1\""),
+                String::from("_"),
+                String::from("one two three"),
+            ],
+        },
+        dimensions: default_dimensions(),
+        timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
+        max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+    };
+
+    let capture = execute(&config).expect("direct grouped argument succeeds");
+    assert!(capture.exit_status.is_success());
+
+    let text = String::from_utf8_lossy(&capture.bytes);
+    assert!(
+        text.contains("<one two three>"),
+        "expected grouped argument to stay intact, got {text:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn runner_sends_eof_without_echoing_ctrl_d_for_stdin_readers() {
+    let started = Instant::now();
+    let config = RunnerConfig {
+        command: CommandInvocation::Direct {
+            program: String::from("cat"),
+            arguments: Vec::new(),
+        },
+        dimensions: default_dimensions(),
+        timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
+        max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+    };
+
+    let capture = execute(&config).expect("cat should receive EOF immediately");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "cat took too long to receive EOF: {:?}",
+        started.elapsed()
+    );
+    assert!(capture.exit_status.is_success());
+    assert!(
+        capture.bytes.is_empty(),
+        "expected empty output without ^D echo, got {:?}",
+        String::from_utf8_lossy(&capture.bytes)
+    );
+}
+
+#[test]
+fn runner_terminates_direct_and_shell_process_trees_on_timeout() {
+    let direct_started = Instant::now();
+    let direct_config = RunnerConfig {
+        command: CommandInvocation::Direct {
+            program: String::from("sleep"),
+            arguments: vec![String::from("10")],
+        },
+        dimensions: default_dimensions(),
+        timeout: TimeoutSetting::Limited(Duration::from_millis(200)),
+        max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+    };
+
+    let direct_error = execute(&direct_config).expect_err("direct sleep should time out");
+    assert!(
+        direct_started.elapsed() < Duration::from_secs(2),
+        "direct timeout took too long: {:?}",
+        direct_started.elapsed()
+    );
+    assert!(
+        direct_error.to_string().contains("timed out"),
+        "unexpected timeout error: {direct_error:#}"
+    );
+
+    let shell_started = Instant::now();
+    let shell_config = RunnerConfig {
+        command: CommandInvocation::Shell {
+            shell: ShellProgram::Default,
+            command: String::from("sleep 10"),
+        },
+        dimensions: default_dimensions(),
+        timeout: TimeoutSetting::Limited(Duration::from_millis(200)),
+        max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+    };
+
+    let shell_error = execute(&shell_config).expect_err("shell sleep should time out");
+    assert!(
+        shell_started.elapsed() < Duration::from_secs(2),
+        "shell timeout took too long: {:?}",
+        shell_started.elapsed()
+    );
+    assert!(
+        shell_error.to_string().contains("timed out"),
+        "unexpected timeout error: {shell_error:#}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn runner_enforces_max_capture_bytes_limit() {
+    let started = Instant::now();
+    let config = RunnerConfig {
+        command: CommandInvocation::Direct {
+            program: String::from("yes"),
+            arguments: vec![String::from("snaptty-limit-test")],
+        },
+        dimensions: default_dimensions(),
+        timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
+        max_capture_bytes: 1024,
+    };
+
+    let error = execute(&config).expect_err("yes should hit capture limit");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "capture limit enforcement took too long: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("maximum capture limit of 1024 bytes"),
+        "unexpected limit error: {error:#}"
+    );
+}
+
+#[test]
+fn runner_returns_clear_error_for_missing_executable() {
+    let config = RunnerConfig {
+        command: CommandInvocation::Direct {
+            program: String::from("snaptty-definitely-missing-executable-12345"),
+            arguments: Vec::new(),
+        },
+        dimensions: default_dimensions(),
+        timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
+        max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+    };
+
+    let error = execute(&config).expect_err("missing executable should fail");
+    assert!(
+        error.to_string().contains("Failed to spawn command"),
+        "unexpected spawn error: {error:#}"
+    );
+}
+
+#[test]
+fn cli_binary_streams_output_and_propagates_or_ignores_exit_codes() {
+    let failing = Command::new(snaptty_bin())
+        .args([
+            "--no-config",
+            "-o",
+            "out.png",
+            "--",
+            "sh",
+            "-c",
+            "echo failing-output; exit 42",
+        ])
+        .output()
+        .expect("run snaptty binary");
+
+    assert_eq!(failing.status.code(), Some(42));
+    assert!(
+        String::from_utf8_lossy(&failing.stdout).contains("failing-output"),
+        "expected stdout on non-zero exit, got {:?}",
+        String::from_utf8_lossy(&failing.stdout)
+    );
+    assert!(
+        failing.stderr.is_empty(),
+        "expected empty stderr on child exit propagation, got {:?}",
+        String::from_utf8_lossy(&failing.stderr)
+    );
+
+    let ignored = Command::new(snaptty_bin())
+        .args([
+            "--no-config",
+            "-o",
+            "out.png",
+            "--ignore-exit-code",
+            "--",
+            "sh",
+            "-c",
+            "echo ignored-output; exit 42",
+        ])
+        .output()
+        .expect("run snaptty binary with --ignore-exit-code");
+
+    assert_eq!(ignored.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&ignored.stdout).contains("ignored-output"),
+        "expected stdout with --ignore-exit-code"
+    );
+}
+
+#[test]
+fn cli_binary_fails_nonzero_with_empty_stdout_on_timeout_even_when_ignoring_exit_code() {
+    let output = Command::new(snaptty_bin())
+        .args([
+            "--no-config",
+            "-o",
+            "out.png",
+            "--timeout",
+            "200ms",
+            "--ignore-exit-code",
+            "--",
+            "sh",
+            "-c",
+            "echo partial; sleep 5",
+        ])
+        .output()
+        .expect("run snaptty binary with timeout");
+
+    assert_ne!(output.status.code(), Some(0));
+    assert!(
+        output.stdout.is_empty(),
+        "timeout must not emit partial output, got {:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("timed out"),
+        "expected timeout error on stderr, got {:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn cli_binary_rejects_multiple_tokens_with_shell_flag() {
+    let output = Command::new(snaptty_bin())
+        .args([
+            "--no-config",
+            "-o",
+            "out.png",
+            "--shell",
+            "--",
+            "grep",
+            "one two three",
+            "file.txt",
+        ])
+        .output()
+        .expect("run snaptty binary with multi-token --shell");
+
+    assert_ne!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("Option --shell expects a single command string"),
+        "unexpected stderr: {:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
