@@ -5,7 +5,7 @@ use std::num::NonZeroU16;
 
 use anyhow::Context as _;
 
-pub use io::{default_config_path, load_config};
+pub use io::{default_config_dir, default_config_path, load_config};
 pub use types::{
     DEFAULT_FONT, DEFAULT_FONT_SIZE_PIXELS, DEFAULT_IGNORE_EXIT_CODE, DEFAULT_MAX_COLUMNS,
     DEFAULT_MAX_ROWS, DEFAULT_PADDING_PIXELS, DEFAULT_PROMPT, DEFAULT_SCALE_FACTOR,
@@ -242,7 +242,7 @@ mod tests {
             StylingConfig {
                 window_theme: WindowTheme::Generic,
                 window_mode: WindowMode::Auto,
-                theme: String::from("catppuccin-mocha"),
+                theme: String::from("default-dark"),
                 background: BackgroundSpec::Transparent,
                 padding_pixels: 24,
                 show_shadow: true,

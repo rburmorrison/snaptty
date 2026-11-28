@@ -4,6 +4,10 @@ pub mod cli;
 pub mod config;
 /// Cross-platform pseudo-terminal command execution.
 pub mod runner;
+/// Kitty color theme parsing, discovery, and luminance resolution.
+pub mod theme;
+/// Window chrome geometry and color resolution.
+pub mod window;
 
 use std::io::{self, Write as _};
 use std::process::ExitCode;
@@ -15,8 +19,8 @@ use cli::Action;
 ///
 /// # Errors
 ///
-/// Returns an error if configuration loading fails, command execution fails, writing output fails,
-/// or the requested CLI action is not yet implemented.
+/// Returns an error if configuration loading, theme loading, window chrome resolution, command
+/// execution, or writing output fails.
 pub fn run() -> anyhow::Result<ExitCode> {
     let action = cli::parse();
 
@@ -24,29 +28,44 @@ pub fn run() -> anyhow::Result<ExitCode> {
         Action::Capture(options) => {
             let file_config = config::load_config(&options.config_source)?;
             let resolved = config::resolve_config(*options, file_config);
+            let loaded_theme = theme::load_theme(&resolved.styling.theme)?;
+            let _window_chrome = window::resolve_window_chrome(
+                resolved.styling.window_theme,
+                resolved.styling.window_mode,
+                &loaded_theme.palette,
+            )?;
+
             let runner_config = runner::RunnerConfig::from(&resolved);
             let capture = runner::execute(&runner_config)?;
 
-            write_capture_to_stdout(&capture.bytes)?;
+            write_stdout(&capture.bytes, "captured command output")?;
 
             let exit_code = capture
                 .exit_status
                 .process_exit_code(resolved.execution.ignore_exit_code);
             Ok(ExitCode::from(exit_code))
         }
-        Action::ListThemes => anyhow::bail!("Theme listing is not implemented yet"),
-        Action::ListWindowThemes => anyhow::bail!("Window theme listing is not implemented yet"),
+        Action::ListThemes => {
+            let listing = theme::format_theme_list(&theme::list_themes());
+            write_stdout(listing.as_bytes(), "theme list")?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Action::ListWindowThemes => {
+            let listing = window::format_window_theme_list();
+            write_stdout(listing.as_bytes(), "window theme list")?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
-fn write_capture_to_stdout(bytes: &[u8]) -> anyhow::Result<()> {
+fn write_stdout(bytes: &[u8], output_label: &str) -> anyhow::Result<()> {
     let mut stdout = io::stdout().lock();
     stdout
         .write_all(bytes)
-        .context("Failed to write captured command output to stdout")?;
+        .with_context(|| format!("Failed to write {output_label} to stdout"))?;
     stdout
         .flush()
-        .context("Failed to flush captured command output to stdout")?;
+        .with_context(|| format!("Failed to flush {output_label} to stdout"))?;
 
     Ok(())
 }

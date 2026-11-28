@@ -3,7 +3,7 @@
 # CLI flags always take precedence over values set here.
 
 # Color theme name (bundled or discovered Kitty .conf) or path to a .conf file
-# theme = "catppuccin-mocha"
+# theme = "default-dark"
 
 # Window chrome theme: "generic", "macos", "windows", "linux"
 # window_theme = "generic"

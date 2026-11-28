@@ -39,7 +39,7 @@ Each window theme ships with both a **light** and **dark** variant:
 
 | Name | Style Inspiration | Status |
 | --- | --- | --- |
-| `generic` (default) | Clean, platform-neutral window frame with titlebar and subtle controls | Milestone 1 |
+| `generic` (default) | Clean, platform-neutral window frame with a centered titlebar | Milestone 1 |
 | `macos` | macOS terminal style (traffic-light controls, centered titlebar) | Milestone 3 |
 | `windows` | Windows Terminal style (caption controls on right, flat titlebar/tab strip) | Milestone 3 |
 | `linux` | GNOME / Adwaita style (headerbar with Linux window controls) | Milestone 3 |
@@ -159,7 +159,7 @@ On startup (unless `--no-config` or an explicit `--config` path is passed), if `
 # CLI flags always take precedence over values set here.
 
 # Color theme name (bundled or discovered Kitty .conf) or path to a .conf file
-# theme = "catppuccin-mocha"
+# theme = "default-dark"
 
 # Window chrome theme: "generic", "macos", "windows", "linux"
 # window_theme = "generic"
@@ -318,8 +318,8 @@ Track implementation progress by updating these checklists as milestones are com
 - [x] First-run auto-generated commented `config.toml` and config merging.
 - [x] Cross-platform PTY execution (`portable-pty`), EOF on stdin, non-zero exit code preservation, and `--timeout`.
 - [ ] Pure VT100/ANSI screen extraction, adaptive shrinking / static sizing, and top-down truncation with indicator.
-- [ ] Kitty `.conf` parser + bundled default dark and light themes + automatic luminance detection.
-- [ ] `generic` window theme (light and dark variants).
+- [x] Kitty `.conf` parser + bundled default dark and light themes + automatic luminance detection.
+- [x] `generic` window theme (light and dark variants).
 - [ ] Pure SVG builder + `resvg` PNG rasterizer with bundled JetBrains Mono font.
 
 ### Milestone 2 — Clipboard & Shell Execution
@@ -329,10 +329,10 @@ Track implementation progress by updating these checklists as milestones are com
 
 ### Milestone 3 — Platform Window Themes & Visual Polish
 - [ ] `macos`, `windows` (Windows Terminal), and `linux` (GNOME/Adwaita) window themes, each with light and dark variants.
-- [ ] Curated pack of popular bundled Kitty themes (e.g., Catppuccin, Tokyo Night, Dracula, Gruvbox, Nord, Solarized, One Dark/Light) + `~/.config/kitty/themes` discovery.
+- [ ] Curated pack of popular bundled Kitty themes (e.g., Catppuccin, Tokyo Night, Dracula, Gruvbox, Nord, Solarized, One Dark/Light) (`~/.config/kitty/themes` discovery implemented).
 - [ ] Vector primitives for Unicode box-drawing and block characters (`U+2500`–`U+259F`).
 - [ ] `--background` solid colors and gradients, `--padding`, `--no-shadow`.
-- [ ] `--list-themes` and `--list-window-themes` discovery commands.
+- [x] `--list-themes` and `--list-window-themes` discovery commands.
 
 ### Milestone 4 — Future Enhancements (Post-v1)
 - [ ] Optional SVG text outlining (`--outline-text`) for 100% font-independent standalone SVGs.

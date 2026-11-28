@@ -14,17 +14,23 @@ pub struct LoadedConfig {
     pub warning: Option<String>,
 }
 
-/// Resolves the platform default `config.toml` path, if a user config directory exists.
+/// Resolves the platform default `snaptty` configuration directory, if available.
 #[must_use]
-pub fn default_config_path() -> Option<PathBuf> {
+pub fn default_config_dir() -> Option<PathBuf> {
     let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME");
     let platform_config_dir =
         directories::BaseDirs::new().map(|dirs| dirs.config_dir().to_path_buf());
 
-    default_config_path_from(xdg_config_home.as_deref(), platform_config_dir.as_deref())
+    default_config_dir_from(xdg_config_home.as_deref(), platform_config_dir.as_deref())
 }
 
-fn default_config_path_from(
+/// Resolves the platform default `config.toml` path, if a user config directory exists.
+#[must_use]
+pub fn default_config_path() -> Option<PathBuf> {
+    default_config_dir().map(|dir| dir.join("config.toml"))
+}
+
+fn default_config_dir_from(
     xdg_config_home: Option<&OsStr>,
     platform_config_dir: Option<&Path>,
 ) -> Option<PathBuf> {
@@ -34,14 +40,22 @@ fn default_config_path_from(
     {
         let xdg_path = Path::new(raw_xdg);
         if xdg_path.is_absolute() {
-            return Some(xdg_path.join("snaptty").join("config.toml"));
+            return Some(xdg_path.join("snaptty"));
         }
     }
 
     #[cfg(not(unix))]
     let _ = xdg_config_home;
 
-    platform_config_dir.map(|dir| dir.join("snaptty").join("config.toml"))
+    platform_config_dir.map(|dir| dir.join("snaptty"))
+}
+
+#[cfg(test)]
+fn default_config_path_from(
+    xdg_config_home: Option<&OsStr>,
+    platform_config_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    default_config_dir_from(xdg_config_home, platform_config_dir).map(|dir| dir.join("config.toml"))
 }
 
 /// Loads `config.toml` according to `source`, creating a commented default file on first run.

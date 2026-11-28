@@ -9,7 +9,7 @@ use crate::cli::{
 };
 
 /// Built-in default Kitty color theme name.
-pub const DEFAULT_THEME: &str = "catppuccin-mocha";
+pub const DEFAULT_THEME: &str = "default-dark";
 /// Built-in default window chrome theme.
 pub const DEFAULT_WINDOW_THEME: WindowTheme = WindowTheme::Generic;
 /// Built-in default window chrome mode.
