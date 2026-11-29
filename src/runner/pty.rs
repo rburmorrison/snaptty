@@ -177,6 +177,7 @@ fn spawn_reader_thread(
             max_capture_bytes,
             terminal_colors,
         );
+        drop(reader);
         drop(writer);
         let _ = sender.send(RunnerEvent::ReaderFinished(outcome));
     })
@@ -251,6 +252,7 @@ fn wait_for_completion(
         TimeoutSetting::Limited(duration) => Instant::now().checked_add(duration),
     };
 
+    let mut master = Some(master);
     let mut child_result: Option<io::Result<ExitStatus>> = None;
     let mut reader_outcome: Option<ReaderOutcome> = None;
 
@@ -259,7 +261,7 @@ fn wait_for_completion(
             Ok(event) => event,
             Err(WaitError::TimedOut) => {
                 terminate_process_tree(handles, child_result.is_none());
-                drop(master);
+                drop(master.take());
                 reap_after_abort(
                     rx,
                     waiter_handle,
@@ -278,10 +280,16 @@ fn wait_for_completion(
         match event {
             RunnerEvent::ChildExited(result) => {
                 child_result = Some(result);
+                #[cfg(windows)]
+                {
+                    // Windows ConPTY keeps the output pipe open until `ClosePseudoConsole`
+                    // runs on master drop; drop here while the reader drains so it sees EOF.
+                    drop(master.take());
+                }
             }
             RunnerEvent::ReaderFinished(ReaderOutcome::LimitExceeded { limit_bytes }) => {
                 terminate_process_tree(handles, child_result.is_none());
-                drop(master);
+                drop(master.take());
                 reap_after_abort(
                     rx,
                     waiter_handle,
