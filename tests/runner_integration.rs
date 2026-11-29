@@ -3,9 +3,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use snaptty::cli::{CommandInvocation, ShellProgram, TimeoutSetting};
-use snaptty::runner::{
-    DEFAULT_MAX_CAPTURE_BYTES, PtyDimensions, RunnerConfig, TerminalQueryColors, execute,
-};
+#[cfg(unix)]
+use snaptty::runner::TerminalQueryColors;
+use snaptty::runner::{DEFAULT_MAX_CAPTURE_BYTES, PtyDimensions, RunnerConfig, execute};
+#[cfg(unix)]
 use snaptty::theme::RgbColor;
 
 const fn default_dimensions() -> PtyDimensions {
