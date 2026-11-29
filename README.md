@@ -90,6 +90,14 @@ Restart PowerShell for the updated `$PROFILE` to take effect.
 
 </details>
 
+## Agent Skill
+
+Install the `snaptty` skill for AI coding agents via [skills](https://skills.sh):
+
+```bash
+npx skills add rburmorrison/snaptty
+```
+
 ## Themes
 
 `snaptty` separates window chrome (`--window-theme`) from Kitty-compatible terminal color palettes (`--theme`), automatically matching light or dark window chrome to the color theme background.

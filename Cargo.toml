@@ -28,6 +28,7 @@ exclude = [
     "/AGENTS.md",
     "/clippy.toml",
     "/docs",
+    "/skills",
 ]
 
 [dependencies]
