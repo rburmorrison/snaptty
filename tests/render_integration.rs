@@ -156,3 +156,105 @@ fn cli_reports_clear_error_for_missing_font() {
     );
     assert!(!out_path.exists());
 }
+
+#[test]
+fn cli_renders_platform_window_themes_as_valid_svgs_and_pngs() {
+    let temp_dir = tempfile::tempdir().expect("create temp dir");
+    let mut rendered_pngs: Vec<(&str, Vec<u8>)> = Vec::new();
+
+    for (label, args) in [
+        (
+            "macos-dark",
+            vec![
+                "--window-theme",
+                "macos",
+                "--window-mode",
+                "dark",
+                "--theme",
+                "default-dark",
+                "--title=cargo test --workspace",
+            ],
+        ),
+        (
+            "windows-titled-light",
+            vec![
+                "--window-theme",
+                "windows",
+                "--window-mode",
+                "light",
+                "--theme",
+                "default-light",
+                "--title=cargo clippy --workspace --all-targets -- -D warnings",
+            ],
+        ),
+        (
+            "windows-no-title-dark",
+            vec![
+                "--window-theme",
+                "windows",
+                "--window-mode",
+                "dark",
+                "--theme",
+                "default-dark",
+                "--no-title",
+            ],
+        ),
+        (
+            "linux-dark",
+            vec![
+                "--window-theme",
+                "linux",
+                "--window-mode",
+                "dark",
+                "--theme",
+                "default-dark",
+                "--title=git status",
+            ],
+        ),
+    ] {
+        let svg_path = temp_dir.path().join(format!("{label}.svg"));
+        let png_path = temp_dir.path().join(format!("{label}.png"));
+
+        for (format_flag, out_path) in [("--output", &svg_path), ("--output", &png_path)] {
+            let mut cmd_args = vec!["--no-config"];
+            cmd_args.extend(args.iter().copied());
+            cmd_args.extend([
+                format_flag,
+                out_path.to_str().expect("utf-8 output path"),
+                "--",
+                "echo",
+                "hello",
+            ]);
+
+            let output = Command::new(snaptty_bin())
+                .args(&cmd_args)
+                .output()
+                .expect("run snaptty binary for platform window theme");
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{label} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        let svg = std::fs::read_to_string(&svg_path).expect("read rendered SVG");
+        assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+
+        let png_bytes = std::fs::read(&png_path).expect("read rendered PNG");
+        let pixmap = Pixmap::decode_png(&png_bytes).expect("decode rendered PNG");
+        assert!(pixmap.width() > 0 && pixmap.height() > 0);
+        rendered_pngs.push((label, pixmap.data().to_vec()));
+    }
+
+    // Confirm all 4 captures produce visually distinct raster outputs.
+    for i in 0..rendered_pngs.len() {
+        for j in (i + 1)..rendered_pngs.len() {
+            assert_ne!(
+                rendered_pngs[i].1, rendered_pngs[j].1,
+                "expected distinct PNG pixels between {} and {}",
+                rendered_pngs[i].0, rendered_pngs[j].0
+            );
+        }
+    }
+}

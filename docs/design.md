@@ -337,7 +337,7 @@ Track implementation progress by updating these checklists as milestones are com
 - [x] `--shell` execution mode for shell pipelines/expansions.
 
 ### Milestone 3 — Platform Window Themes & Visual Polish
-- [ ] `macos`, `windows` (Windows Terminal), and `linux` (GNOME/Adwaita) window themes, each with light and dark variants.
+- [x] `macos`, `windows` (Windows Terminal), and `linux` (GNOME/Adwaita) window themes, each with light and dark variants.
 - [x] Curated pack of popular bundled Kitty themes (e.g., Catppuccin, Tokyo Night, Dracula, Gruvbox, Nord, Solarized, One Dark/Light) (`~/.config/kitty/themes` and `kitty-themes.zip` cache discovery + license/parser-verified bundled Kitty themes archive implemented).
 - [ ] Vector primitives for Unicode box-drawing and block characters (`U+2500`–`U+259F`).
 - [x] `--background` solid colors and gradients, `--padding`, `--no-shadow`.

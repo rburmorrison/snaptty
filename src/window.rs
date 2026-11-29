@@ -1,13 +1,18 @@
 //! Window chrome geometry and color resolution.
 
 mod generic;
+mod linux;
+mod macos;
+mod palette;
 mod types;
+mod windows;
 
 use std::fmt::Write as _;
 
 pub use types::{
-    ControlAlignment, ShadowSpec, TitleAlignment, WindowChrome, WindowChromeColors,
-    WindowControlShape, WindowFrameLayout, WindowMetrics, WindowThemeInfo,
+    ControlAlignment, ControlHorizontalAnchor, ShadowSpec, TitleAlignment, TitlebarLayout,
+    WindowChrome, WindowChromeColors, WindowControlGlyph, WindowControlShape, WindowFrameLayout,
+    WindowMetrics, WindowThemeInfo, WindowsTabStripSpec,
 };
 
 use crate::cli::{WindowMode, WindowTheme};
@@ -26,41 +31,40 @@ pub const WINDOW_THEMES: [WindowThemeInfo; 4] = [
         theme: WindowTheme::Macos,
         name: "macos",
         description: "macOS terminal style with traffic-light controls and centered titlebar",
-        implemented: false,
+        implemented: true,
     },
     WindowThemeInfo {
         theme: WindowTheme::Windows,
         name: "windows",
-        description: "Windows Terminal style with caption controls on the right",
-        implemented: false,
+        description: "Windows Terminal style with active tab strip and right caption controls",
+        implemented: true,
     },
     WindowThemeInfo {
         theme: WindowTheme::Linux,
         name: "linux",
         description: "GNOME / Adwaita headerbar style with Linux window controls",
-        implemented: false,
+        implemented: true,
     },
 ];
 
 /// Resolves window chrome geometry and colors for the requested theme, mode, and color palette.
-///
-/// # Errors
-///
-/// Returns an error if `window_theme` is not yet implemented.
+#[expect(
+    clippy::missing_errors_doc,
+    reason = "all built-in window themes currently resolve infallibly; Result signature preserved for API stability"
+)]
 pub fn resolve_window_chrome(
     window_theme: WindowTheme,
     window_mode: WindowMode,
     color_theme: &ColorTheme,
 ) -> anyhow::Result<WindowChrome> {
-    match window_theme {
-        WindowTheme::Generic => Ok(generic::build_chrome(window_mode, color_theme)),
-        WindowTheme::Macos | WindowTheme::Windows | WindowTheme::Linux => {
-            let name = window_theme_name(window_theme);
-            anyhow::bail!(
-                "Window theme `{name}` is not implemented yet (currently available: `generic`)"
-            );
-        }
-    }
+    let chrome = match window_theme {
+        WindowTheme::Generic => generic::build_chrome(window_mode, color_theme),
+        WindowTheme::Macos => macos::build_chrome(window_mode, color_theme),
+        WindowTheme::Windows => windows::build_chrome(window_mode, color_theme),
+        WindowTheme::Linux => linux::build_chrome(window_mode, color_theme),
+    };
+
+    Ok(chrome)
 }
 
 /// Formats built-in window themes and their availability for `--list-window-themes`.
@@ -88,15 +92,6 @@ pub fn format_window_theme_list() -> String {
     }
 
     output
-}
-
-const fn window_theme_name(theme: WindowTheme) -> &'static str {
-    match theme {
-        WindowTheme::Generic => "generic",
-        WindowTheme::Macos => "macos",
-        WindowTheme::Windows => "windows",
-        WindowTheme::Linux => "linux",
-    }
 }
 
 const fn availability_label(implemented: bool) -> &'static str {
@@ -230,25 +225,211 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_window_themes_fail_fast_and_listing_marks_availability() {
+    fn all_platform_window_themes_resolve_and_listing_marks_all_available() {
         let dark = bundled_palette("default-dark");
 
-        for (theme, expected_name) in [
-            (WindowTheme::Macos, "macos"),
-            (WindowTheme::Windows, "windows"),
-            (WindowTheme::Linux, "linux"),
+        for theme in [
+            WindowTheme::Generic,
+            WindowTheme::Macos,
+            WindowTheme::Windows,
+            WindowTheme::Linux,
         ] {
-            let error = resolve_window_chrome(theme, WindowMode::Auto, &dark)
-                .expect_err("unimplemented window theme should error");
-            let message = error.to_string();
-            assert!(message.contains(expected_name), "{message}");
-            assert!(message.contains("not implemented yet"), "{message}");
+            let chrome = resolve_window_chrome(theme, WindowMode::Auto, &dark)
+                .expect("window theme should resolve");
+            assert_eq!(chrome.theme, theme);
         }
 
         let listed = format_window_theme_list();
         assert!(listed.contains("generic  available"), "{listed}");
-        assert!(listed.contains("macos    not yet implemented"), "{listed}");
-        assert!(listed.contains("windows  not yet implemented"), "{listed}");
-        assert!(listed.contains("linux    not yet implemented"), "{listed}");
+        assert!(listed.contains("macos    available"), "{listed}");
+        assert!(listed.contains("windows  available"), "{listed}");
+        assert!(listed.contains("linux    available"), "{listed}");
+    }
+
+    #[test]
+    fn macos_chrome_has_traffic_lights_centered_semibold_title_and_dark_highlight() {
+        let dark = bundled_palette("default-dark");
+        let dark_chrome = resolve_window_chrome(WindowTheme::Macos, WindowMode::Auto, &dark)
+            .expect("macos dark chrome resolves");
+        assert_eq!(dark_chrome.mode, ResolvedWindowMode::Dark);
+        assert_eq!(dark_chrome.title_alignment, TitleAlignment::Centered);
+        assert_eq!(dark_chrome.control_alignment, ControlAlignment::Left);
+        assert_eq!(dark_chrome.controls.len(), 3);
+        assert_eq!(
+            dark_chrome.titlebar,
+            TitlebarLayout::Standard {
+                title_font_weight: 600,
+                title_horizontal_clearance_pixels: 76.0,
+            }
+        );
+        assert!(dark_chrome.colors.inner_highlight.is_some());
+        assert!((dark_chrome.metrics.minimum_width_pixels - 260.0).abs() < 1e-9);
+
+        let light = bundled_palette("default-light");
+        let light_chrome = resolve_window_chrome(WindowTheme::Macos, WindowMode::Auto, &light)
+            .expect("macos light chrome resolves");
+        assert_eq!(light_chrome.mode, ResolvedWindowMode::Light);
+        assert!(light_chrome.colors.inner_highlight.is_none());
+
+        let forced_light = resolve_window_chrome(WindowTheme::Macos, WindowMode::Light, &dark)
+            .expect("macos forced light resolves");
+        assert_eq!(
+            forced_light.colors.titlebar_background,
+            RgbColor::new(0xe8, 0xe8, 0xea)
+        );
+        assert_eq!(forced_light.colors.terminal_background, dark.background);
+    }
+
+    #[test]
+    fn windows_chrome_preserves_strip_polarity_and_caption_controls() {
+        let dark = bundled_palette("default-dark");
+        let dark_chrome = resolve_window_chrome(WindowTheme::Windows, WindowMode::Auto, &dark)
+            .expect("windows dark chrome resolves");
+        assert_eq!(dark_chrome.mode, ResolvedWindowMode::Dark);
+        assert_eq!(dark_chrome.title_alignment, TitleAlignment::Left);
+        assert_eq!(dark_chrome.control_alignment, ControlAlignment::Right);
+        assert_eq!(dark_chrome.controls.len(), 3);
+        assert!((dark_chrome.metrics.corner_radius_pixels - 8.0).abs() < 1e-9);
+        assert!((dark_chrome.metrics.minimum_width_pixels - 320.0).abs() < 1e-9);
+
+        let TitlebarLayout::WindowsTabStrip(dark_spec) = dark_chrome.titlebar else {
+            panic!("expected WindowsTabStrip titlebar");
+        };
+        assert!(
+            dark_chrome.colors.titlebar_background.relative_luminance()
+                > dark_spec.tab_background.relative_luminance(),
+            "expected lighter tab strip than active tab in dark mode"
+        );
+        assert!((dark_spec.tab_max_width_pixels - 380.0).abs() < 1e-9);
+
+        let light = bundled_palette("default-light");
+        let light_chrome = resolve_window_chrome(WindowTheme::Windows, WindowMode::Auto, &light)
+            .expect("windows light chrome resolves");
+        let TitlebarLayout::WindowsTabStrip(light_spec) = light_chrome.titlebar else {
+            panic!("expected WindowsTabStrip titlebar");
+        };
+        assert!(
+            light_chrome.colors.titlebar_background.relative_luminance()
+                < light_spec.tab_background.relative_luminance(),
+            "expected darker tab strip than active tab in light mode"
+        );
+
+        let forced_dark = resolve_window_chrome(WindowTheme::Windows, WindowMode::Dark, &light)
+            .expect("windows forced dark resolves");
+        assert_eq!(
+            forced_dark.colors.titlebar_background,
+            RgbColor::new(0x2c, 0x2c, 0x2c)
+        );
+        let TitlebarLayout::WindowsTabStrip(forced_spec) = forced_dark.titlebar else {
+            panic!("expected WindowsTabStrip titlebar");
+        };
+        assert_eq!(forced_spec.tab_background, RgbColor::new(0x0c, 0x0c, 0x0c));
+    }
+
+    #[test]
+    fn linux_chrome_has_three_circular_controls_and_bold_centered_title() {
+        let dark = bundled_palette("default-dark");
+        let dark_chrome = resolve_window_chrome(WindowTheme::Linux, WindowMode::Auto, &dark)
+            .expect("linux dark chrome resolves");
+        assert_eq!(dark_chrome.mode, ResolvedWindowMode::Dark);
+        assert_eq!(dark_chrome.title_alignment, TitleAlignment::Centered);
+        assert_eq!(dark_chrome.control_alignment, ControlAlignment::Right);
+        assert_eq!(dark_chrome.controls.len(), 3);
+        assert!((dark_chrome.metrics.corner_radius_pixels - 12.0).abs() < 1e-9);
+        assert!((dark_chrome.metrics.titlebar_height_pixels - 42.0).abs() < 1e-9);
+        assert!((dark_chrome.metrics.minimum_width_pixels - 280.0).abs() < 1e-9);
+        assert_eq!(
+            dark_chrome.titlebar,
+            TitlebarLayout::Standard {
+                title_font_weight: 700,
+                title_horizontal_clearance_pixels: 104.0,
+            }
+        );
+
+        let light = bundled_palette("default-light");
+        let forced_dark = resolve_window_chrome(WindowTheme::Linux, WindowMode::Dark, &light)
+            .expect("linux forced dark resolves");
+        assert_eq!(
+            forced_dark.colors.titlebar_background,
+            RgbColor::new(0x30, 0x30, 0x30)
+        );
+    }
+
+    #[test]
+    fn platform_themes_maintain_wcag_aa_contrast_across_palettes_and_modes() {
+        let dark = bundled_palette("default-dark");
+        let light = bundled_palette("default-light");
+        let accented_dark = parse_kitty_theme(indoc! {"
+            foreground #f8f8f2
+            background #282a36
+            tab_bar_background #21222c
+            active_border_color #bd93f9
+        "})
+        .expect("accented dark parses");
+
+        for theme in [WindowTheme::Macos, WindowTheme::Windows, WindowTheme::Linux] {
+            for (palette, mode) in [
+                (&dark, WindowMode::Auto),
+                (&dark, WindowMode::Light),
+                (&light, WindowMode::Auto),
+                (&light, WindowMode::Dark),
+                (&accented_dark, WindowMode::Auto),
+            ] {
+                let chrome =
+                    resolve_window_chrome(theme, mode, palette).expect("platform chrome resolves");
+
+                match &chrome.titlebar {
+                    TitlebarLayout::Standard { .. } => {
+                        let title_contrast = chrome
+                            .colors
+                            .title_text
+                            .contrast_ratio(chrome.colors.titlebar_background);
+                        assert!(
+                            title_contrast >= 4.5,
+                            "{theme:?} {mode:?} title contrast {title_contrast:.2} < 4.5"
+                        );
+                    }
+                    TitlebarLayout::WindowsTabStrip(spec) => {
+                        let tab_contrast = spec.tab_text.contrast_ratio(spec.tab_background);
+                        assert!(
+                            tab_contrast >= 4.5,
+                            "Windows {mode:?} tab contrast {tab_contrast:.2} < 4.5"
+                        );
+                        let accessory_contrast = spec
+                            .strip_accessory_color
+                            .contrast_ratio(chrome.colors.titlebar_background);
+                        assert!(
+                            accessory_contrast >= 4.5,
+                            "Windows {mode:?} strip accessory contrast {accessory_contrast:.2} < 4.5"
+                        );
+                    }
+                }
+
+                for control in &chrome.controls {
+                    match control {
+                        WindowControlShape::Circle { .. } => {}
+                        WindowControlShape::CircularIconButton {
+                            background,
+                            glyph_color,
+                            ..
+                        } => {
+                            let contrast = glyph_color.contrast_ratio(*background);
+                            assert!(
+                                contrast >= 4.5,
+                                "{theme:?} {mode:?} circular icon contrast {contrast:.2} < 4.5"
+                            );
+                        }
+                        WindowControlShape::FlatIconButton { glyph_color, .. } => {
+                            let contrast =
+                                glyph_color.contrast_ratio(chrome.colors.titlebar_background);
+                            assert!(
+                                contrast >= 4.5,
+                                "{theme:?} {mode:?} flat icon contrast {contrast:.2} < 4.5"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

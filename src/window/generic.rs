@@ -1,12 +1,11 @@
 use crate::cli::{WindowMode, WindowTheme};
-use crate::theme::{ColorTheme, LIGHT_LUMINANCE_THRESHOLD, ResolvedWindowMode, RgbColor};
+use crate::theme::{ColorTheme, ResolvedWindowMode, RgbColor};
 
+use super::palette::{BLACK, WHITE, matching_tab_bar_background};
 use super::types::{
-    ControlAlignment, ShadowSpec, TitleAlignment, WindowChrome, WindowChromeColors, WindowMetrics,
+    ControlAlignment, ShadowSpec, TitleAlignment, TitlebarLayout, WindowChrome, WindowChromeColors,
+    WindowMetrics,
 };
-
-const BLACK: RgbColor = RgbColor::new(0x00, 0x00, 0x00);
-const WHITE: RgbColor = RgbColor::new(0xff, 0xff, 0xff);
 
 const GENERIC_METRICS: WindowMetrics = WindowMetrics {
     corner_radius_pixels: 10.0,
@@ -52,6 +51,10 @@ pub(super) fn build_chrome(requested_mode: WindowMode, color_theme: &ColorTheme)
         mode: resolved_mode,
         metrics: GENERIC_METRICS,
         colors,
+        titlebar: TitlebarLayout::Standard {
+            title_font_weight: 500,
+            title_horizontal_clearance_pixels: GENERIC_METRICS.titlebar_horizontal_padding_pixels,
+        },
         title_alignment: TitleAlignment::Centered,
         control_alignment: ControlAlignment::None,
         controls: Vec::new(),
@@ -62,10 +65,7 @@ pub(super) fn build_chrome(requested_mode: WindowMode, color_theme: &ColorTheme)
 fn harmonized_palette(mode: ResolvedWindowMode, color_theme: &ColorTheme) -> WindowChromeColors {
     match mode {
         ResolvedWindowMode::Dark => {
-            let titlebar_background = color_theme
-                .chrome_accents
-                .tab_bar_background
-                .filter(|color| color.relative_luminance() < LIGHT_LUMINANCE_THRESHOLD)
+            let titlebar_background = matching_tab_bar_background(color_theme, mode)
                 .unwrap_or_else(|| color_theme.background.blend(WHITE, 0.08));
             let titlebar_divider = titlebar_background.blend(WHITE, 0.10);
             let border = color_theme.chrome_accents.active_border_color.map_or_else(
@@ -79,14 +79,12 @@ fn harmonized_palette(mode: ResolvedWindowMode, color_theme: &ColorTheme) -> Win
                 titlebar_divider,
                 title_text,
                 border,
+                inner_highlight: None,
                 terminal_background: color_theme.background,
             }
         }
         ResolvedWindowMode::Light => {
-            let titlebar_background = color_theme
-                .chrome_accents
-                .tab_bar_background
-                .filter(|color| color.relative_luminance() >= LIGHT_LUMINANCE_THRESHOLD)
+            let titlebar_background = matching_tab_bar_background(color_theme, mode)
                 .unwrap_or_else(|| color_theme.background.blend(BLACK, 0.06));
             let titlebar_divider = titlebar_background.blend(BLACK, 0.10);
             let border = color_theme.chrome_accents.active_border_color.map_or_else(
@@ -100,6 +98,7 @@ fn harmonized_palette(mode: ResolvedWindowMode, color_theme: &ColorTheme) -> Win
                 titlebar_divider,
                 title_text,
                 border,
+                inner_highlight: None,
                 terminal_background: color_theme.background,
             }
         }
@@ -116,6 +115,7 @@ const fn neutral_fallback_palette(
             titlebar_divider: RgbColor::new(0x2e, 0x2e, 0x34),
             title_text: RgbColor::new(0xc8, 0xc8, 0xd0),
             border: RgbColor::new(0x38, 0x38, 0x40),
+            inner_highlight: None,
             terminal_background,
         },
         ResolvedWindowMode::Light => WindowChromeColors {
@@ -123,6 +123,7 @@ const fn neutral_fallback_palette(
             titlebar_divider: RgbColor::new(0xd8, 0xd8, 0xde),
             title_text: RgbColor::new(0x3a, 0x3a, 0x42),
             border: RgbColor::new(0xc8, 0xc8, 0xd0),
+            inner_highlight: None,
             terminal_background,
         },
     }

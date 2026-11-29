@@ -1,12 +1,13 @@
 use std::fmt::Write as _;
 
-use unicode_width::UnicodeWidthChar as _;
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use crate::background::{CanvasLayout, CanvasStyle, ResolvedBackdrop, RgbaColor};
 use crate::terminal::{PositionedCell, TerminalDocument, TerminalRow};
 use crate::theme::{ColorTheme, RgbColor};
 use crate::window::{
-    ShadowSpec, TitleAlignment, WindowChrome, WindowControlShape, WindowFrameLayout,
+    ControlAlignment, ControlHorizontalAnchor, ShadowSpec, TitleAlignment, TitlebarLayout,
+    WindowChrome, WindowControlGlyph, WindowControlShape, WindowFrameLayout, WindowsTabStripSpec,
 };
 
 use super::color::{ResolvedCellColors, resolve_cell_colors};
@@ -257,19 +258,53 @@ fn emit_clipped_window(
             chrome.colors.titlebar_background.to_hex(),
         );
 
-        let divider_y = fmt_num(win_y + titlebar_h);
-        let _ = writeln!(
-            xml,
-            "    <line x1=\"{}\" y1=\"{divider_y}\" x2=\"{}\" y2=\"{divider_y}\" stroke=\"{}\" stroke-width=\"1\"/>",
-            fmt_num(win_x),
-            fmt_num(win_x + win_w),
-            chrome.colors.titlebar_divider.to_hex(),
-        );
+        match &chrome.titlebar {
+            TitlebarLayout::Standard {
+                title_font_weight,
+                title_horizontal_clearance_pixels,
+            } => {
+                emit_full_width_titlebar_divider(
+                    xml,
+                    win_x,
+                    win_y + titlebar_h,
+                    win_w,
+                    chrome.colors.titlebar_divider,
+                );
+                emit_window_controls(xml, win_x, win_y, win_w, chrome);
 
-        emit_window_controls(xml, win_x, win_y, chrome);
+                if let Some(title) = document.title.as_deref() {
+                    emit_standard_window_title(
+                        xml,
+                        title,
+                        win_x,
+                        win_y,
+                        chrome,
+                        frame,
+                        metrics,
+                        font_stack,
+                        *title_font_weight,
+                        *title_horizontal_clearance_pixels,
+                    );
+                }
+            }
+            TitlebarLayout::WindowsTabStrip(spec) => {
+                if let Some(title) = document.title.as_deref().filter(|text| !text.is_empty()) {
+                    emit_windows_active_tab(
+                        xml, title, win_x, win_y, win_w, titlebar_h, chrome, spec, metrics,
+                        font_stack,
+                    );
+                } else {
+                    emit_full_width_titlebar_divider(
+                        xml,
+                        win_x,
+                        win_y + titlebar_h,
+                        win_w,
+                        chrome.colors.titlebar_divider,
+                    );
+                }
 
-        if let Some(title) = document.title.as_deref() {
-            emit_window_title(xml, title, win_x, win_y, chrome, frame, metrics, font_stack);
+                emit_window_controls(xml, win_x, win_y, win_w, chrome);
+            }
         }
     }
 
@@ -301,7 +336,30 @@ fn emit_clipped_window(
     xml.push_str("  </g>\n");
 }
 
-fn emit_window_controls(xml: &mut String, win_x: f64, win_y: f64, chrome: &WindowChrome) {
+fn emit_full_width_titlebar_divider(
+    xml: &mut String,
+    win_x: f64,
+    divider_y_pixels: f64,
+    win_w: f64,
+    color: RgbColor,
+) {
+    let divider_y = fmt_num(divider_y_pixels);
+    let _ = writeln!(
+        xml,
+        "    <line x1=\"{}\" y1=\"{divider_y}\" x2=\"{}\" y2=\"{divider_y}\" stroke=\"{}\" stroke-width=\"1\"/>",
+        fmt_num(win_x),
+        fmt_num(win_x + win_w),
+        color.to_hex(),
+    );
+}
+
+fn emit_window_controls(
+    xml: &mut String,
+    win_x: f64,
+    win_y: f64,
+    win_w: f64,
+    chrome: &WindowChrome,
+) {
     for control in &chrome.controls {
         match control {
             WindowControlShape::Circle {
@@ -310,9 +368,14 @@ fn emit_window_controls(xml: &mut String, win_x: f64, win_y: f64, chrome: &Windo
                 radius_pixels,
                 fill,
                 stroke,
+                stroke_width_pixels,
             } => {
                 let stroke_attr = stroke.map_or_else(String::new, |stroke_color| {
-                    format!(" stroke=\"{}\" stroke-width=\"1\"", stroke_color.to_hex())
+                    format!(
+                        " stroke=\"{}\" stroke-width=\"{}\"",
+                        stroke_color.to_hex(),
+                        fmt_num(*stroke_width_pixels)
+                    )
                 });
                 let _ = writeln!(
                     xml,
@@ -323,15 +386,137 @@ fn emit_window_controls(xml: &mut String, win_x: f64, win_y: f64, chrome: &Windo
                     fill.to_hex(),
                 );
             }
+            WindowControlShape::CircularIconButton {
+                anchor,
+                center_x_offset_pixels,
+                center_y_pixels,
+                radius_pixels,
+                background,
+                glyph,
+                glyph_color,
+            } => {
+                let center_x = resolve_control_x(win_x, win_w, *anchor, *center_x_offset_pixels);
+                let center_y = win_y + center_y_pixels;
+                let _ = writeln!(
+                    xml,
+                    "    <circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\"/>",
+                    fmt_num(center_x),
+                    fmt_num(center_y),
+                    fmt_num(*radius_pixels),
+                    background.to_hex(),
+                );
+                emit_circular_glyph(xml, center_x, center_y, *glyph, *glyph_color);
+            }
+            WindowControlShape::FlatIconButton {
+                anchor,
+                center_x_offset_pixels,
+                center_y_pixels,
+                glyph,
+                glyph_color,
+            } => {
+                let center_x = resolve_control_x(win_x, win_w, *anchor, *center_x_offset_pixels);
+                let center_y = win_y + center_y_pixels;
+                emit_flat_glyph(xml, center_x, center_y, *glyph, *glyph_color);
+            }
+        }
+    }
+}
+
+fn resolve_control_x(
+    win_x: f64,
+    win_w: f64,
+    anchor: ControlHorizontalAnchor,
+    offset_pixels: f64,
+) -> f64 {
+    match anchor {
+        ControlHorizontalAnchor::LeftEdge => win_x + offset_pixels,
+        ControlHorizontalAnchor::RightEdge => win_x + win_w - offset_pixels,
+    }
+}
+
+fn emit_circular_glyph(
+    xml: &mut String,
+    center_x: f64,
+    center_y: f64,
+    glyph: WindowControlGlyph,
+    color: RgbColor,
+) {
+    let hex = color.to_hex();
+    match glyph {
+        WindowControlGlyph::Minimize => {
+            let line_y = fmt_num(center_y + 2.5);
+            let _ = writeln!(
+                xml,
+                "    <line x1=\"{}\" y1=\"{line_y}\" x2=\"{}\" y2=\"{line_y}\" stroke=\"{hex}\" stroke-width=\"1.5\" stroke-linecap=\"round\"/>",
+                fmt_num(center_x - 4.0),
+                fmt_num(center_x + 4.0),
+            );
+        }
+        WindowControlGlyph::Maximize => {
+            let _ = writeln!(
+                xml,
+                "    <rect x=\"{}\" y=\"{}\" width=\"7.6\" height=\"7.6\" rx=\"1\" fill=\"none\" stroke=\"{hex}\" stroke-width=\"1.4\"/>",
+                fmt_num(center_x - 3.8),
+                fmt_num(center_y - 3.8),
+            );
+        }
+        WindowControlGlyph::Close => {
+            let left = fmt_num(center_x - 3.6);
+            let right = fmt_num(center_x + 3.6);
+            let top = fmt_num(center_y - 3.6);
+            let bottom = fmt_num(center_y + 3.6);
+            let _ = writeln!(
+                xml,
+                "    <path d=\"M{left} {top} L{right} {bottom} M{right} {top} L{left} {bottom}\" stroke=\"{hex}\" stroke-width=\"1.5\" stroke-linecap=\"round\"/>",
+            );
+        }
+    }
+}
+
+fn emit_flat_glyph(
+    xml: &mut String,
+    center_x: f64,
+    center_y: f64,
+    glyph: WindowControlGlyph,
+    color: RgbColor,
+) {
+    let hex = color.to_hex();
+    match glyph {
+        WindowControlGlyph::Minimize => {
+            let line_y = fmt_num(center_y);
+            let _ = writeln!(
+                xml,
+                "    <line x1=\"{}\" y1=\"{line_y}\" x2=\"{}\" y2=\"{line_y}\" stroke=\"{hex}\" stroke-width=\"1\"/>",
+                fmt_num(center_x - 5.0),
+                fmt_num(center_x + 5.0),
+            );
+        }
+        WindowControlGlyph::Maximize => {
+            let _ = writeln!(
+                xml,
+                "    <rect x=\"{}\" y=\"{}\" width=\"9\" height=\"9\" rx=\"0.5\" fill=\"none\" stroke=\"{hex}\" stroke-width=\"1\"/>",
+                fmt_num(center_x - 4.5),
+                fmt_num(center_y - 4.5),
+            );
+        }
+        WindowControlGlyph::Close => {
+            let left = fmt_num(center_x - 4.75);
+            let right = fmt_num(center_x + 4.75);
+            let top = fmt_num(center_y - 4.75);
+            let bottom = fmt_num(center_y + 4.75);
+            let _ = writeln!(
+                xml,
+                "    <path d=\"M{left} {top} L{right} {bottom} M{right} {top} L{left} {bottom}\" stroke=\"{hex}\" stroke-width=\"1\"/>",
+            );
         }
     }
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "title layout needs string, origin, chrome, frame, metrics, and font stack"
+    reason = "title layout needs string, origin, chrome, frame, metrics, font stack, weight, and clearance"
 )]
-fn emit_window_title(
+fn emit_standard_window_title(
     xml: &mut String,
     title: &str,
     win_x: f64,
@@ -340,6 +525,8 @@ fn emit_window_title(
     frame: WindowFrameLayout,
     metrics: CellMetrics,
     font_stack: &SvgFontStack,
+    font_weight: u16,
+    horizontal_clearance_pixels: f64,
 ) {
     if title.is_empty() {
         return;
@@ -348,9 +535,8 @@ fn emit_window_title(
     let title_font_size = (metrics.font_size_pixels * TITLE_SIZE_SCALE)
         .clamp(TITLE_MIN_SIZE_PIXELS, TITLE_MAX_SIZE_PIXELS);
     let char_width = title_font_size * TITLE_CHAR_WIDTH_RATIO;
-    let side_inset = chrome.metrics.titlebar_horizontal_padding_pixels;
     let available_width = 2.0_f64
-        .mul_add(-side_inset, frame.frame_width_pixels)
+        .mul_add(-horizontal_clearance_pixels, frame.frame_width_pixels)
         .max(0.0);
     let max_columns = usize_from_f64_floor(available_width / char_width);
     if max_columns == 0 {
@@ -362,24 +548,323 @@ fn emit_window_title(
         return;
     }
 
+    let use_title_clip = chrome.control_alignment != ControlAlignment::None;
+    if use_title_clip {
+        emit_inline_title_clip(
+            xml,
+            win_x + horizontal_clearance_pixels,
+            win_y,
+            available_width,
+            chrome.metrics.titlebar_height_pixels,
+        );
+    }
+
     let baseline_y = title_font_size.mul_add(
         0.35,
         chrome.metrics.titlebar_height_pixels.mul_add(0.5, win_y),
     );
     let (anchor_attr, x_pixels) = match chrome.title_alignment {
         TitleAlignment::Centered => ("middle", frame.frame_width_pixels.mul_add(0.5, win_x)),
-        TitleAlignment::Left => ("start", win_x + side_inset),
+        TitleAlignment::Left => ("start", win_x + horizontal_clearance_pixels),
+    };
+    let clip_attr = if use_title_clip {
+        " clip-path=\"url(#window-title-clip)\""
+    } else {
+        ""
     };
 
     let _ = writeln!(
         xml,
-        "    <text x=\"{}\" y=\"{}\" text-anchor=\"{anchor_attr}\" font-family=\"{}\" font-size=\"{}\" font-weight=\"500\" fill=\"{}\">{}</text>",
+        "    <text x=\"{}\" y=\"{}\"{clip_attr} text-anchor=\"{anchor_attr}\" font-family=\"{}\" font-size=\"{}\" font-weight=\"{font_weight}\" fill=\"{}\">{}</text>",
         fmt_num(x_pixels),
         fmt_num(baseline_y),
         escape_xml_attr(&font_stack.to_css_font_family()),
         fmt_num(title_font_size),
         chrome.colors.title_text.to_hex(),
         escape_xml_text(&display_title),
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Windows tab strip emission needs title, window geometry, chrome, tab spec, metrics, and font stack"
+)]
+fn emit_windows_active_tab(
+    xml: &mut String,
+    title: &str,
+    win_x: f64,
+    win_y: f64,
+    win_w: f64,
+    titlebar_h: f64,
+    chrome: &WindowChrome,
+    spec: &WindowsTabStripSpec,
+    metrics: CellMetrics,
+    font_stack: &SvgFontStack,
+) {
+    let tab_font_size = (metrics.font_size_pixels * 0.86).clamp(11.0, 13.0);
+    let tab_width = compute_windows_tab_width(title, win_w, tab_font_size, spec);
+    let tab_x = win_x + spec.tab_left_inset_pixels;
+    let tab_y = win_y + spec.tab_top_inset_pixels;
+    let tab_h = (titlebar_h - spec.tab_top_inset_pixels).max(0.0);
+    let icon_cy = tab_h.mul_add(0.5, tab_y);
+
+    emit_windows_tab_divider(
+        xml,
+        win_x,
+        win_y + titlebar_h,
+        win_w,
+        tab_x,
+        tab_width,
+        chrome,
+        spec,
+    );
+    emit_windows_tab_shell(xml, tab_x, tab_y, tab_width, tab_h, spec);
+    emit_windows_tab_badge(xml, tab_x + 10.0, icon_cy, spec);
+    emit_windows_tab_title_and_close(
+        xml,
+        title,
+        tab_x,
+        tab_y,
+        tab_width,
+        tab_h,
+        icon_cy,
+        tab_font_size,
+        spec,
+        font_stack,
+    );
+    emit_windows_strip_accessory(xml, win_x, win_w, tab_x, tab_width, icon_cy, spec);
+}
+
+fn compute_windows_tab_width(
+    title: &str,
+    win_w: f64,
+    tab_font_size: f64,
+    spec: &WindowsTabStripSpec,
+) -> f64 {
+    let title_columns = title.width();
+    let desired_width =
+        usize_to_f64(title_columns).mul_add(tab_font_size * TITLE_CHAR_WIDTH_RATIO, 64.0);
+    let available_room = win_w - spec.right_strip_reserve_pixels;
+
+    if available_room >= spec.tab_min_width_pixels {
+        desired_width.clamp(
+            spec.tab_min_width_pixels,
+            spec.tab_max_width_pixels.min(available_room),
+        )
+    } else {
+        desired_width.clamp(100.0, (win_w - 196.0).clamp(100.0, 140.0))
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "divider segments align around the active tab bounds"
+)]
+fn emit_windows_tab_divider(
+    xml: &mut String,
+    win_x: f64,
+    divider_y_pixels: f64,
+    win_w: f64,
+    tab_x: f64,
+    tab_width: f64,
+    chrome: &WindowChrome,
+    spec: &WindowsTabStripSpec,
+) {
+    if spec.tab_background != chrome.colors.terminal_background {
+        emit_full_width_titlebar_divider(
+            xml,
+            win_x,
+            divider_y_pixels,
+            win_w,
+            chrome.colors.titlebar_divider,
+        );
+        return;
+    }
+
+    let divider_y = fmt_num(divider_y_pixels);
+    let divider_hex = chrome.colors.titlebar_divider.to_hex();
+    let _ = writeln!(
+        xml,
+        "    <line x1=\"{}\" y1=\"{divider_y}\" x2=\"{}\" y2=\"{divider_y}\" stroke=\"{divider_hex}\" stroke-width=\"1\"/>",
+        fmt_num(win_x),
+        fmt_num(tab_x),
+    );
+    let _ = writeln!(
+        xml,
+        "    <line x1=\"{}\" y1=\"{divider_y}\" x2=\"{}\" y2=\"{divider_y}\" stroke=\"{divider_hex}\" stroke-width=\"1\"/>",
+        fmt_num(tab_x + tab_width),
+        fmt_num(win_x + win_w),
+    );
+}
+
+fn emit_windows_tab_shell(
+    xml: &mut String,
+    tab_x: f64,
+    tab_y: f64,
+    tab_width: f64,
+    tab_h: f64,
+    spec: &WindowsTabStripSpec,
+) {
+    let radius = spec
+        .tab_corner_radius_pixels
+        .min(tab_width * 0.5)
+        .min(tab_h);
+    let left = fmt_num(tab_x);
+    let right = fmt_num(tab_x + tab_width);
+    let top = fmt_num(tab_y);
+    let bottom = fmt_num(tab_y + tab_h);
+    let inner_left = fmt_num(tab_x + radius);
+    let inner_right = fmt_num(tab_x + tab_width - radius);
+    let arc_y = fmt_num(tab_y + radius);
+    let outline_d = format!(
+        "M {left} {bottom} L {left} {arc_y} Q {left} {top} {inner_left} {top} L {inner_right} {top} Q {right} {top} {right} {arc_y} L {right} {bottom}"
+    );
+
+    let _ = writeln!(
+        xml,
+        "    <path d=\"{outline_d} Z\" fill=\"{}\"/>",
+        spec.tab_background.to_hex(),
+    );
+    let _ = writeln!(
+        xml,
+        "    <path d=\"{outline_d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1\"/>",
+        spec.tab_border.to_hex(),
+    );
+}
+
+fn emit_windows_tab_badge(xml: &mut String, icon_x: f64, icon_cy: f64, spec: &WindowsTabStripSpec) {
+    let _ = writeln!(
+        xml,
+        "    <rect x=\"{}\" y=\"{}\" width=\"15\" height=\"12\" rx=\"2\" fill=\"{}\" stroke=\"{}\" stroke-width=\"0.75\"/>",
+        fmt_num(icon_x),
+        fmt_num(icon_cy - 6.0),
+        spec.badge_background.to_hex(),
+        spec.badge_border.to_hex(),
+    );
+    let _ = writeln!(
+        xml,
+        "    <path d=\"M{} {} L{} {} L{} {} M{} {} L{} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.25\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+        fmt_num(icon_x + 3.2),
+        fmt_num(icon_cy - 2.6),
+        fmt_num(icon_x + 6.4),
+        fmt_num(icon_cy),
+        fmt_num(icon_x + 3.2),
+        fmt_num(icon_cy + 2.6),
+        fmt_num(icon_x + 7.6),
+        fmt_num(icon_cy + 2.6),
+        fmt_num(icon_x + 11.4),
+        fmt_num(icon_cy + 2.6),
+        spec.badge_glyph.to_hex(),
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "tab title and close button share computed tab dimensions"
+)]
+fn emit_windows_tab_title_and_close(
+    xml: &mut String,
+    title: &str,
+    tab_x: f64,
+    tab_y: f64,
+    tab_width: f64,
+    tab_h: f64,
+    icon_cy: f64,
+    tab_font_size: f64,
+    spec: &WindowsTabStripSpec,
+    font_stack: &SvgFontStack,
+) {
+    let text_x = tab_x + 32.0;
+    let text_avail = (tab_width - 58.0).max(0.0);
+    let char_width = tab_font_size * TITLE_CHAR_WIDTH_RATIO;
+    let max_columns = usize_from_f64_floor(text_avail / char_width);
+    if max_columns > 0 {
+        let display_title = truncate_to_display_columns(title, max_columns);
+        if !display_title.is_empty() {
+            emit_inline_title_clip(xml, text_x, tab_y, text_avail, tab_h);
+            let baseline_y = tab_font_size.mul_add(0.35, icon_cy);
+            let _ = writeln!(
+                xml,
+                "    <text x=\"{}\" y=\"{}\" clip-path=\"url(#window-title-clip)\" text-anchor=\"start\" font-family=\"{}\" font-size=\"{}\" font-weight=\"400\" fill=\"{}\">{}</text>",
+                fmt_num(text_x),
+                fmt_num(baseline_y),
+                escape_xml_attr(&font_stack.to_css_font_family()),
+                fmt_num(tab_font_size),
+                spec.tab_text.to_hex(),
+                escape_xml_text(&display_title),
+            );
+        }
+    }
+
+    let tab_close_x = tab_x + tab_width - 14.0;
+    let close_left = fmt_num(tab_close_x - 3.75);
+    let close_right = fmt_num(tab_close_x + 3.75);
+    let close_top = fmt_num(icon_cy - 3.75);
+    let close_bottom = fmt_num(icon_cy + 3.75);
+    let _ = writeln!(
+        xml,
+        "    <path d=\"M{close_left} {close_top} L{close_right} {close_bottom} M{close_right} {close_top} L{close_left} {close_bottom}\" stroke=\"{}\" stroke-width=\"1\" stroke-linecap=\"round\" stroke-opacity=\"0.72\"/>",
+        spec.tab_text.to_hex(),
+    );
+}
+
+fn emit_windows_strip_accessory(
+    xml: &mut String,
+    win_x: f64,
+    win_w: f64,
+    tab_x: f64,
+    tab_width: f64,
+    icon_cy: f64,
+    spec: &WindowsTabStripSpec,
+) {
+    let plus_cx = tab_x + tab_width + 17.0;
+    let sep_x = plus_cx + 15.0;
+    let chev_cx = sep_x + 14.0;
+    let caption_left_edge = win_x + win_w - spec.caption_controls_width_pixels;
+    if chev_cx + 10.0 >= caption_left_edge - 16.0 {
+        return;
+    }
+
+    let accessory_hex = spec.strip_accessory_color.to_hex();
+    let _ = writeln!(
+        xml,
+        "    <path d=\"M{} {} L{} {} M{} {} L{} {}\" stroke=\"{accessory_hex}\" stroke-width=\"1.1\" stroke-linecap=\"round\"/>",
+        fmt_num(plus_cx - 4.5),
+        fmt_num(icon_cy),
+        fmt_num(plus_cx + 4.5),
+        fmt_num(icon_cy),
+        fmt_num(plus_cx),
+        fmt_num(icon_cy - 4.5),
+        fmt_num(plus_cx),
+        fmt_num(icon_cy + 4.5),
+    );
+    let sep_x_str = fmt_num(sep_x);
+    let _ = writeln!(
+        xml,
+        "    <line x1=\"{sep_x_str}\" y1=\"{}\" x2=\"{sep_x_str}\" y2=\"{}\" stroke=\"{accessory_hex}\" stroke-width=\"1\" stroke-opacity=\"0.35\"/>",
+        fmt_num(icon_cy - 7.0),
+        fmt_num(icon_cy + 7.0),
+    );
+    let _ = writeln!(
+        xml,
+        "    <path d=\"M{} {} L{} {} L{} {}\" fill=\"none\" stroke=\"{accessory_hex}\" stroke-width=\"1.1\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+        fmt_num(chev_cx - 3.5),
+        fmt_num(icon_cy - 1.5),
+        fmt_num(chev_cx),
+        fmt_num(icon_cy + 2.0),
+        fmt_num(chev_cx + 3.5),
+        fmt_num(icon_cy - 1.5),
+    );
+}
+
+fn emit_inline_title_clip(xml: &mut String, x: f64, y: f64, width: f64, height: f64) {
+    let _ = writeln!(
+        xml,
+        "    <defs><clipPath id=\"window-title-clip\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/></clipPath></defs>",
+        fmt_num(x),
+        fmt_num(y),
+        fmt_num(width),
+        fmt_num(height),
     );
 }
 
@@ -802,6 +1287,24 @@ fn emit_window_border(
     frame: WindowFrameLayout,
     canvas: &CanvasLayout,
 ) {
+    if let Some(highlight) = chrome.colors.inner_highlight {
+        let inset = 1.5;
+        let inner_width = 2.0_f64.mul_add(-inset, frame.frame_width_pixels).max(0.0);
+        let inner_height = 2.0_f64.mul_add(-inset, frame.frame_height_pixels).max(0.0);
+        let inner_radius = (chrome.metrics.corner_radius_pixels - inset).max(0.0);
+        let _ = writeln!(
+            xml,
+            "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" ry=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"0.75\" stroke-opacity=\"0.65\"/>",
+            fmt_num(canvas.window_origin_x_pixels + inset),
+            fmt_num(canvas.window_origin_y_pixels + inset),
+            fmt_num(inner_width),
+            fmt_num(inner_height),
+            fmt_num(inner_radius),
+            fmt_num(inner_radius),
+            highlight.to_hex(),
+        );
+    }
+
     let border_width = chrome.metrics.border_width_pixels;
     if border_width <= 0.0 {
         return;
@@ -1200,5 +1703,134 @@ mod tests {
         assert_eq!(truncate_to_display_columns("abcdef", 6), "abcdef");
         assert_eq!(truncate_to_display_columns("abcdefghij", 6), "abcde…");
         assert_eq!(truncate_to_display_columns("abcdef", 1), "…");
+    }
+
+    #[test]
+    fn renders_macos_traffic_lights_semibold_title_and_inner_highlight() {
+        let theme = load_theme("default-dark").expect("bundled dark theme loads");
+        let chrome = resolve_window_chrome(WindowTheme::Macos, WindowMode::Auto, &theme.palette)
+            .expect("macos dark chrome resolves");
+        let canvas = resolve_canvas_style(&BackgroundSpec::Transparent, 0, false, &chrome);
+
+        let doc = TerminalDocument {
+            columns: 48,
+            prompt_rows: Vec::new(),
+            output_rows: vec![TerminalRow::empty()],
+            truncated_row_count: 0,
+            title: Some(String::from("cargo test --workspace")),
+        };
+
+        let rendered_first = build_svg(
+            &doc,
+            &theme.palette,
+            &chrome,
+            &canvas,
+            default_metrics(),
+            &SvgFontStack::new("JetBrains Mono"),
+        );
+        let rendered_second = build_svg(
+            &doc,
+            &theme.palette,
+            &chrome,
+            &canvas,
+            default_metrics(),
+            &SvgFontStack::new("JetBrains Mono"),
+        );
+
+        assert_eq!(rendered_first.xml, rendered_second.xml);
+        assert!(rendered_first.xml.contains("fill=\"#ff5f57\""));
+        assert!(rendered_first.xml.contains("fill=\"#febc2e\""));
+        assert!(rendered_first.xml.contains("fill=\"#28c840\""));
+        assert!(rendered_first.xml.contains("font-weight=\"600\""));
+        assert!(rendered_first.xml.contains("id=\"window-title-clip\""));
+        assert!(rendered_first.xml.contains("stroke-opacity=\"0.65\""));
+    }
+
+    #[test]
+    fn renders_windows_flexible_tab_strip_and_flat_no_title_chrome() {
+        let theme = load_theme("default-dark").expect("bundled dark theme loads");
+        let chrome = resolve_window_chrome(WindowTheme::Windows, WindowMode::Auto, &theme.palette)
+            .expect("windows dark chrome resolves");
+        let canvas = resolve_canvas_style(&BackgroundSpec::Transparent, 0, false, &chrome);
+
+        // Wide window with long title should expand the active tab past 240px up to 380px.
+        let titled_doc = TerminalDocument {
+            columns: 72,
+            prompt_rows: Vec::new(),
+            output_rows: vec![TerminalRow::empty()],
+            truncated_row_count: 0,
+            title: Some(String::from(
+                "cargo clippy --workspace --all-targets -- -D warnings",
+            )),
+        };
+
+        let rendered_titled = build_svg(
+            &titled_doc,
+            &theme.palette,
+            &chrome,
+            &canvas,
+            default_metrics(),
+            &SvgFontStack::new("JetBrains Mono"),
+        );
+
+        // Active tab expands to 380px (tab_x=8 -> right=388) rather than stopping at 240px.
+        assert!(
+            rendered_titled.xml.contains("L 383 6 Q 388 6 388 11"),
+            "expected flexible 380px active tab geometry, got:\n{}",
+            rendered_titled.xml
+        );
+        assert!(rendered_titled.xml.contains("id=\"window-title-clip\""));
+        assert!(rendered_titled.xml.contains("stroke-opacity=\"0.72\""));
+        assert!(rendered_titled.xml.contains("stroke-opacity=\"0.35\""));
+        assert!(rendered_titled.xml.contains("rx=\"0.5\""));
+
+        // --no-title switches to a flat Windows 11 titlebar without an empty tab or + | ⌄.
+        let untitled_doc = TerminalDocument {
+            title: None,
+            ..titled_doc
+        };
+        let rendered_untitled = build_svg(
+            &untitled_doc,
+            &theme.palette,
+            &chrome,
+            &canvas,
+            default_metrics(),
+            &SvgFontStack::new("JetBrains Mono"),
+        );
+
+        assert!(!rendered_untitled.xml.contains("window-title-clip"));
+        assert!(!rendered_untitled.xml.contains("stroke-opacity=\"0.72\""));
+        assert!(!rendered_untitled.xml.contains("stroke-opacity=\"0.35\""));
+        assert!(rendered_untitled.xml.contains("rx=\"0.5\""));
+    }
+
+    #[test]
+    fn renders_linux_adwaita_headerbar_with_three_circular_buttons() {
+        let theme = load_theme("default-light").expect("bundled light theme loads");
+        let chrome = resolve_window_chrome(WindowTheme::Linux, WindowMode::Auto, &theme.palette)
+            .expect("linux light chrome resolves");
+        let canvas = resolve_canvas_style(&BackgroundSpec::Transparent, 0, false, &chrome);
+
+        let doc = TerminalDocument {
+            columns: 48,
+            prompt_rows: Vec::new(),
+            output_rows: vec![TerminalRow::empty()],
+            truncated_row_count: 0,
+            title: Some(String::from("git status")),
+        };
+
+        let rendered = build_svg(
+            &doc,
+            &theme.palette,
+            &chrome,
+            &canvas,
+            default_metrics(),
+            &SvgFontStack::new("JetBrains Mono"),
+        );
+
+        assert!(rendered.xml.contains("rx=\"12\" ry=\"12\""));
+        assert!(rendered.xml.contains("r=\"11.5\""));
+        assert!(rendered.xml.contains("font-weight=\"700\""));
+        assert!(rendered.xml.contains("id=\"window-title-clip\""));
     }
 }
