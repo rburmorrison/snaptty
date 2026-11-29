@@ -46,6 +46,15 @@ struct PreparedThemeRow {
     direct_path: Option<String>,
 }
 
+/// Orders discovered Kitty color themes identically to [`format_theme_list_with_style`].
+#[must_use]
+pub fn ordered_themes_for_listing(themes: &[DiscoveredTheme]) -> Vec<&DiscoveredTheme> {
+    group_sections(themes)
+        .into_iter()
+        .flat_map(|section| section.entries)
+        .collect()
+}
+
 /// Formats discovered Kitty color themes as plain-text grouped sections for `--list-themes`.
 #[must_use]
 pub fn format_theme_list(themes: &[DiscoveredTheme]) -> String {

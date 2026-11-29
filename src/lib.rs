@@ -16,6 +16,8 @@ pub mod clipboard;
 #[doc(hidden)]
 pub mod config;
 #[doc(hidden)]
+pub mod metadata;
+#[doc(hidden)]
 pub mod render;
 #[doc(hidden)]
 pub mod runner;
@@ -45,24 +47,46 @@ pub fn run() -> anyhow::Result<ExitCode> {
 
     match action {
         Action::Capture(options) => run_capture(*options),
-        Action::ListThemes => {
-            let use_color = io::stdout().is_terminal()
-                && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
-            let style = if use_color {
-                theme::ThemeListStyle::AnsiColor
+        Action::ListThemes { json } => {
+            if json {
+                let payload = metadata::build_theme_list_metadata(&theme::list_themes());
+                let json_output = metadata::format_json(&payload)?;
+                write_stdout(json_output.as_bytes(), "theme list JSON")?;
             } else {
-                theme::ThemeListStyle::Plain
-            };
-            let listing = theme::format_theme_list_with_style(&theme::list_themes(), style);
-            write_stdout(listing.as_bytes(), "theme list")?;
+                let use_color = io::stdout().is_terminal()
+                    && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+                let style = if use_color {
+                    theme::ThemeListStyle::AnsiColor
+                } else {
+                    theme::ThemeListStyle::Plain
+                };
+                let listing = theme::format_theme_list_with_style(&theme::list_themes(), style);
+                write_stdout(listing.as_bytes(), "theme list")?;
+            }
             Ok(ExitCode::SUCCESS)
         }
-        Action::ListWindowThemes => {
-            let listing = window::format_window_theme_list();
-            write_stdout(listing.as_bytes(), "window theme list")?;
+        Action::ListWindowThemes { json } => {
+            if json {
+                let payload = metadata::build_window_theme_list_metadata(&window::WINDOW_THEMES);
+                let json_output = metadata::format_json(&payload)?;
+                write_stdout(json_output.as_bytes(), "window theme list JSON")?;
+            } else {
+                let listing = window::format_window_theme_list();
+                write_stdout(listing.as_bytes(), "window theme list")?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Action::Completions(shell) => {
+            let script = cli::generate_completions(shell);
+            write_stdout(&script, "shell completions")?;
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+struct CapturedInput {
+    bytes: Vec<u8>,
+    outcome: metadata::CaptureOutcome,
 }
 
 fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
@@ -88,10 +112,11 @@ fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
         &window_chrome,
     );
     let prepared_font = render::prepare_font(&resolved.styling.font)?;
+    let resolved_font_family = prepared_font.font_stack().primary_family().to_owned();
 
-    let (raw_bytes, exit_code) = capture_input(&resolved, &loaded_theme.palette)?;
+    let captured = capture_input(&resolved, &loaded_theme.palette)?;
 
-    let document = terminal::extract_screen(&raw_bytes, &resolved);
+    let document = terminal::extract_screen(&captured.bytes, &resolved);
     let metrics = render::CellMetrics::from_font_size_pixels(resolved.styling.font_size_pixels);
     let rendered_svg = render::build_svg(
         &document,
@@ -102,12 +127,68 @@ fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
         prepared_font.font_stack(),
     );
 
+    let (rasterized, outlined_svg) = render_outputs(
+        &resolved,
+        &document,
+        &rendered_svg,
+        prepared_font,
+        clipboard_backend.as_ref(),
+    )?;
+
+    let written_file_bytes = deliver_outputs(
+        &resolved.output,
+        clipboard_backend.as_ref(),
+        &rendered_svg,
+        outlined_svg.as_deref(),
+        rasterized.as_ref(),
+    )?;
+
+    if resolved.json_output {
+        let capture_metadata = metadata::build_capture_metadata(metadata::CaptureMetadataInput {
+            resolved: &resolved,
+            document: &document,
+            svg: &rendered_svg,
+            rasterized: rasterized.as_ref(),
+            written_file_bytes,
+            outlined_svg_text: outlined_svg.is_some(),
+            resolved_theme_name: &loaded_theme.name,
+            resolved_window_mode: window_chrome.mode,
+            resolved_font_family: &resolved_font_family,
+            outcome: &captured.outcome,
+        });
+        let json_output = metadata::format_json(&capture_metadata)?;
+        write_stdout(json_output.as_bytes(), "capture metadata JSON")?;
+    }
+
+    Ok(ExitCode::from(captured.outcome.process_exit_code()))
+}
+
+fn render_outputs(
+    resolved: &config::ResolvedConfig,
+    document: &terminal::TerminalDocument,
+    rendered_svg: &render::RenderedSvg,
+    prepared_font: render::PreparedFont,
+    clipboard_backend: Option<&clipboard::ClipboardBackend>,
+) -> anyhow::Result<(Option<render::RasterizedImage>, Option<String>)> {
     let needs_png = clipboard_backend.is_some()
         || resolved
             .output
             .file
             .as_ref()
             .is_some_and(|file| file.format == OutputFormat::Png);
+    let needs_svg_outline = resolved.styling.outline_text
+        && resolved
+            .output
+            .file
+            .as_ref()
+            .is_some_and(|file| file.format == OutputFormat::Svg);
+    let loaded_fonts = if needs_png || needs_svg_outline {
+        let needs_fallback = render::document_needs_system_font_fallback(document);
+        Some(prepared_font.into_loaded_fonts(needs_fallback))
+    } else {
+        None
+    };
+
     let pixel_output = if matches!(
         clipboard_backend,
         Some(clipboard::ClipboardBackend::WindowsNative)
@@ -117,11 +198,12 @@ fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
         render::PixelOutput::PngOnly
     };
     let rasterized = if needs_png {
-        let needs_fallback = render::document_needs_system_font_fallback(&document);
-        let loaded_fonts = prepared_font.into_loaded_fonts(needs_fallback);
+        let fonts = loaded_fonts
+            .as_ref()
+            .context("Internal error: PNG output requested without loaded fonts")?;
         Some(render::rasterize_image(
-            &rendered_svg,
-            &loaded_fonts,
+            rendered_svg,
+            fonts,
             resolved.styling.scale_factor,
             pixel_output,
         )?)
@@ -129,22 +211,44 @@ fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
         None
     };
 
-    if let Some(file_output) = &resolved.output.file {
+    let outlined_svg = if needs_svg_outline {
+        let fonts = loaded_fonts
+            .as_ref()
+            .context("Internal error: SVG outlining requested without loaded fonts")?;
+        Some(render::outline_svg_text(rendered_svg, fonts)?)
+    } else {
+        None
+    };
+
+    Ok((rasterized, outlined_svg))
+}
+
+fn deliver_outputs(
+    output_targets: &cli::OutputTargets,
+    clipboard_backend: Option<&clipboard::ClipboardBackend>,
+    rendered_svg: &render::RenderedSvg,
+    outlined_svg: Option<&str>,
+    rasterized: Option<&render::RasterizedImage>,
+) -> anyhow::Result<Option<usize>> {
+    let written_file_bytes = if let Some(file_output) = &output_targets.file {
         let output_bytes = match file_output.format {
-            OutputFormat::Svg => rendered_svg.xml.as_bytes(),
+            OutputFormat::Svg => {
+                outlined_svg.map_or_else(|| rendered_svg.xml.as_bytes(), str::as_bytes)
+            }
             OutputFormat::Png => rasterized
-                .as_ref()
                 .context("Internal error: PNG output requested without rasterized image")?
                 .png_bytes
                 .as_slice(),
         };
 
         write_output_file(&file_output.path, output_bytes)?;
-    }
+        Some(output_bytes.len())
+    } else {
+        None
+    };
 
-    if let Some(backend) = &clipboard_backend {
+    if let Some(backend) = clipboard_backend {
         let image = rasterized
-            .as_ref()
             .context("Internal error: clipboard output requested without rasterized image")?;
         let clipboard_image = clipboard::ClipboardImage {
             png_bytes: &image.png_bytes,
@@ -155,13 +259,13 @@ fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
         clipboard::copy_image(backend, &clipboard_image)?;
     }
 
-    Ok(ExitCode::from(exit_code))
+    Ok(written_file_bytes)
 }
 
 fn capture_input(
     resolved: &config::ResolvedConfig,
     palette: &theme::ColorTheme,
-) -> anyhow::Result<(Vec<u8>, u8)> {
+) -> anyhow::Result<CapturedInput> {
     match &resolved.execution.source {
         cli::CaptureSource::Command(command) => {
             let runner_config = runner::RunnerConfig::new(
@@ -174,17 +278,26 @@ fn capture_input(
                 background: palette.background,
             });
             let capture = runner::execute(&runner_config)?;
-            let exit_code = capture
+            let process_exit_code = capture
                 .exit_status
                 .process_exit_code(resolved.execution.ignore_exit_code);
-            Ok((capture.bytes, exit_code))
+            Ok(CapturedInput {
+                bytes: capture.bytes,
+                outcome: metadata::CaptureOutcome::Command {
+                    exit_status: capture.exit_status,
+                    process_exit_code,
+                },
+            })
         }
         cli::CaptureSource::Stdin => {
             let bytes = runner::capture_stdin(
                 resolved.execution.timeout,
                 runner::DEFAULT_MAX_CAPTURE_BYTES,
             )?;
-            Ok((bytes, 0))
+            Ok(CapturedInput {
+                bytes,
+                outcome: metadata::CaptureOutcome::Stdin,
+            })
         }
     }
 }

@@ -42,6 +42,8 @@ pub const DEFAULT_SCALE_FACTOR: NonZeroU8 = match NonZeroU8::new(2) {
     Some(value) => value,
     None => panic!("2 is non-zero"),
 };
+/// Built-in default SVG text outlining setting.
+pub const DEFAULT_OUTLINE_TEXT: bool = false;
 /// Built-in default outer canvas padding in logical pixels.
 pub const DEFAULT_PADDING_PIXELS: u32 = 24;
 /// Built-in default window drop shadow visibility.
@@ -83,6 +85,8 @@ pub struct FileConfig {
     pub padding: Option<u32>,
     /// Whether to render the window drop shadow.
     pub shadow: Option<bool>,
+    /// Whether to convert SVG text glyphs into vector paths.
+    pub outline_text: Option<bool>,
     /// Maximum child command execution duration.
     pub timeout: Option<TimeoutSetting>,
     /// Whether to exit `0` even if the child command exits non-zero.
@@ -142,6 +146,8 @@ pub struct StylingConfig {
     pub font_size_pixels: NonZeroU16,
     /// Rasterization scale factor for PNG output.
     pub scale_factor: NonZeroU8,
+    /// Whether to convert SVG text glyphs into vector paths.
+    pub outline_text: bool,
 }
 
 /// Resolved command or stdin capture settings.
@@ -170,4 +176,6 @@ pub struct ResolvedConfig {
     pub title: TitleDisplay,
     /// Visual styling and rasterization parameters.
     pub styling: StylingConfig,
+    /// Whether to emit structured JSON metadata to stdout.
+    pub json_output: bool,
 }

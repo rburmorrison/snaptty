@@ -10,10 +10,10 @@ use anyhow::Context as _;
 pub use io::{default_config_dir, default_config_path, load_config};
 pub use types::{
     DEFAULT_FONT, DEFAULT_FONT_SIZE_PIXELS, DEFAULT_IGNORE_EXIT_CODE, DEFAULT_MAX_COLUMNS,
-    DEFAULT_MAX_ROWS, DEFAULT_PADDING_PIXELS, DEFAULT_PROMPT, DEFAULT_SCALE_FACTOR,
-    DEFAULT_SHOW_PROMPT, DEFAULT_SHOW_SHADOW, DEFAULT_SHOW_TITLE, DEFAULT_THEME, DEFAULT_TIMEOUT,
-    DEFAULT_WINDOW_MODE, DEFAULT_WINDOW_THEME, ExecutionConfig, FileConfig, PromptDisplay,
-    ResolvedConfig, SizingConfig, StylingConfig, TitleDisplay,
+    DEFAULT_MAX_ROWS, DEFAULT_OUTLINE_TEXT, DEFAULT_PADDING_PIXELS, DEFAULT_PROMPT,
+    DEFAULT_SCALE_FACTOR, DEFAULT_SHOW_PROMPT, DEFAULT_SHOW_SHADOW, DEFAULT_SHOW_TITLE,
+    DEFAULT_THEME, DEFAULT_TIMEOUT, DEFAULT_WINDOW_MODE, DEFAULT_WINDOW_THEME, ExecutionConfig,
+    FileConfig, PromptDisplay, ResolvedConfig, SizingConfig, StylingConfig, TitleDisplay,
 };
 
 use crate::cli::{
@@ -110,6 +110,10 @@ pub fn resolve_config(options: CaptureOptions, file: FileConfig) -> ResolvedConf
             .scale_factor
             .or(file.scale)
             .unwrap_or(DEFAULT_SCALE_FACTOR),
+        outline_text: options
+            .outline_text
+            .or(file.outline_text)
+            .unwrap_or(DEFAULT_OUTLINE_TEXT),
     };
 
     ResolvedConfig {
@@ -119,6 +123,7 @@ pub fn resolve_config(options: CaptureOptions, file: FileConfig) -> ResolvedConf
         prompt,
         title,
         styling,
+        json_output: options.json_output,
     }
 }
 
@@ -199,7 +204,9 @@ mod tests {
             try_parse_from(["snaptty", "-o", "out.png", "--", "ls"]).expect("minimal CLI parses");
         match action {
             Action::Capture(options) => *options,
-            Action::ListThemes | Action::ListWindowThemes => {
+            Action::ListThemes { .. }
+            | Action::ListWindowThemes { .. }
+            | Action::Completions(_) => {
                 panic!("expected Capture action")
             }
         }
@@ -256,8 +263,10 @@ mod tests {
                 font: String::from("JetBrains Mono"),
                 font_size_pixels: NonZeroU16::new(14).expect("14"),
                 scale_factor: NonZeroU8::new(2).expect("2"),
+                outline_text: false,
             }
         );
+        assert!(!resolved.json_output);
     }
 
     #[test]
@@ -277,6 +286,7 @@ mod tests {
             background = "#1a1b26"
             padding = 32
             shadow = false
+            outline_text = true
             timeout = "45s"
             ignore_exit_code = true
         "##};
@@ -302,6 +312,7 @@ mod tests {
         );
         assert_eq!(parsed.padding, Some(32));
         assert_eq!(parsed.shadow, Some(false));
+        assert_eq!(parsed.outline_text, Some(true));
         assert_eq!(
             parsed.timeout,
             Some(TimeoutSetting::Limited(Duration::from_secs(45)))
@@ -344,7 +355,9 @@ mod tests {
 
         match try_parse_from(full_args).expect("cli parse") {
             Action::Capture(options) => *options,
-            Action::ListThemes | Action::ListWindowThemes => panic!("expected Capture"),
+            Action::ListThemes { .. }
+            | Action::ListWindowThemes { .. }
+            | Action::Completions(_) => panic!("expected Capture"),
         }
     }
 
@@ -365,6 +378,7 @@ mod tests {
             background = "linear-gradient(to right, #000, #fff)"
             padding = 12
             shadow = false
+            outline_text = true
             timeout = "10s"
             ignore_exit_code = true
         "#})
@@ -380,6 +394,8 @@ mod tests {
             "--prompt",
             "--title",
             "--shadow",
+            "--no-outline-text",
+            "--json",
             "--no-ignore-exit-code",
             "--",
             "git",
@@ -403,6 +419,8 @@ mod tests {
         );
         assert_eq!(resolved.title, TitleDisplay::Auto);
         assert!(resolved.styling.show_shadow);
+        assert!(!resolved.styling.outline_text);
+        assert!(resolved.json_output);
         assert!(!resolved.execution.ignore_exit_code);
         assert_eq!(resolved.styling.theme, "nord");
         assert_eq!(resolved.styling.window_theme, WindowTheme::Linux);
@@ -514,6 +532,7 @@ mod tests {
         assert!(parsed.background.is_some());
         assert!(parsed.padding.is_some());
         assert!(parsed.shadow.is_some());
+        assert!(parsed.outline_text.is_some());
         assert!(parsed.timeout.is_some());
         assert!(parsed.ignore_exit_code.is_some());
 
@@ -530,7 +549,9 @@ mod tests {
             full_args.extend_from_slice(arguments);
             match try_parse_from_with_stdin(full_args, StdinKind::Piped).expect("stdin cli parse") {
                 Action::Capture(options) => *options,
-                Action::ListThemes | Action::ListWindowThemes => panic!("expected Capture"),
+                Action::ListThemes { .. }
+                | Action::ListWindowThemes { .. }
+                | Action::Completions(_) => panic!("expected Capture"),
             }
         };
 

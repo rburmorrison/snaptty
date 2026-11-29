@@ -1,6 +1,7 @@
 //! Command-line interface parsing and validation.
 
 mod args;
+mod completions;
 mod types;
 
 use std::ffi::OsString;
@@ -11,11 +12,16 @@ use std::num::NonZeroU16;
 use clap::error::ErrorKind;
 use clap::{CommandFactory as _, Parser as _};
 
-use args::{ConfigDiscoveryArgs, ExecutionArgs, OutputArgs, PromptArgs, RawArgs, TitleArgs};
+use args::{
+    ConfigDiscoveryArgs, ExecutionArgs, OutputArgs, PromptArgs, RawArgs, SizingArgs, StylingArgs,
+    TitleArgs,
+};
+pub use completions::generate_completions;
 pub use types::{
-    Action, BackgroundSpec, CaptureOptions, CaptureSource, CommandInvocation, ConfigSource,
-    DimensionConstraint, FileOutput, OutputFormat, OutputTargets, PromptOverride, ShellProgram,
-    StdinKind, TimeoutSetting, TitleOverride, WindowMode, WindowTheme, infer_output_format,
+    Action, BackgroundSpec, CaptureOptions, CaptureSource, CommandInvocation, CompletionShell,
+    ConfigSource, DimensionConstraint, FileOutput, OutputFormat, OutputTargets, PromptOverride,
+    ShellProgram, StdinKind, TimeoutSetting, TitleOverride, WindowMode, WindowTheme,
+    infer_output_format,
 };
 
 /// Parses process command-line arguments into a validated [`Action`], exiting on failure.
@@ -70,14 +76,25 @@ fn cli_error(kind: ErrorKind, message: impl fmt::Display) -> clap::Error {
 }
 
 fn validate(raw: RawArgs, stdin_kind: StdinKind) -> Result<Action, clap::Error> {
+    if let Some(shell) = raw.config_discovery.completions {
+        return Ok(Action::Completions(shell));
+    }
+
     if raw.config_discovery.list_themes {
-        return Ok(Action::ListThemes);
+        ensure_no_capture_args_with_discovery(&raw, "--list-themes")?;
+        return Ok(Action::ListThemes {
+            json: raw.output.json,
+        });
     }
 
     if raw.config_discovery.list_window_themes {
-        return Ok(Action::ListWindowThemes);
+        ensure_no_capture_args_with_discovery(&raw, "--list-window-themes")?;
+        return Ok(Action::ListWindowThemes {
+            json: raw.output.json,
+        });
     }
 
+    let json_output = raw.output.json;
     let output = resolve_output_targets(raw.output)?;
     let timeout = raw.execution.timeout;
     let ignore_exit_code = resolve_toggle(
@@ -107,8 +124,120 @@ fn validate(raw: RawArgs, stdin_kind: StdinKind) -> Result<Action, clap::Error> 
         font: raw.styling.font,
         font_size_pixels: raw.styling.font_size,
         scale_factor: raw.styling.scale,
+        outline_text: resolve_toggle(raw.styling.outline_text, raw.styling.no_outline_text),
+        json_output,
         config_source: resolve_config_source(raw.config_discovery),
     })))
+}
+
+fn ensure_no_capture_args_with_discovery(
+    raw: &RawArgs,
+    discovery_flag: &str,
+) -> Result<(), clap::Error> {
+    let RawArgs {
+        output,
+        execution,
+        sizing,
+        prompt,
+        title,
+        styling,
+        config_discovery,
+        target_command,
+    } = raw;
+
+    let OutputArgs {
+        output: output_path,
+        format,
+        clipboard,
+        json: _,
+    } = output;
+    let ExecutionArgs {
+        shell,
+        timeout,
+        ignore_exit_code,
+        no_ignore_exit_code,
+    } = execution;
+    let SizingArgs {
+        rows,
+        columns,
+        max_rows,
+        max_columns,
+    } = sizing;
+    let PromptArgs { prompt, no_prompt } = prompt;
+    let TitleArgs { title, no_title } = title;
+    let StylingArgs {
+        window_theme,
+        window_mode,
+        theme,
+        background,
+        no_background,
+        padding,
+        shadow,
+        no_shadow,
+        font,
+        font_size,
+        scale,
+        outline_text,
+        no_outline_text,
+    } = styling;
+    let ConfigDiscoveryArgs {
+        config,
+        no_config,
+        list_themes: _,
+        list_window_themes: _,
+        completions: _,
+    } = config_discovery;
+
+    let conflicting_flag = [
+        (output_path.is_some(), "--output"),
+        (format.is_some(), "--format"),
+        (*clipboard, "--clipboard"),
+        (shell.is_some(), "--shell"),
+        (timeout.is_some(), "--timeout"),
+        (*ignore_exit_code, "--ignore-exit-code"),
+        (*no_ignore_exit_code, "--no-ignore-exit-code"),
+        (rows.is_some(), "--rows"),
+        (columns.is_some(), "--columns"),
+        (max_rows.is_some(), "--max-rows"),
+        (max_columns.is_some(), "--max-columns"),
+        (prompt.is_some(), "--prompt"),
+        (*no_prompt, "--no-prompt"),
+        (title.is_some(), "--title"),
+        (*no_title, "--no-title"),
+        (window_theme.is_some(), "--window-theme"),
+        (window_mode.is_some(), "--window-mode"),
+        (theme.is_some(), "--theme"),
+        (background.is_some(), "--background"),
+        (*no_background, "--no-background"),
+        (padding.is_some(), "--padding"),
+        (*shadow, "--shadow"),
+        (*no_shadow, "--no-shadow"),
+        (font.is_some(), "--font"),
+        (font_size.is_some(), "--font-size"),
+        (scale.is_some(), "--scale"),
+        (*outline_text, "--outline-text"),
+        (*no_outline_text, "--no-outline-text"),
+        (config.is_some(), "--config"),
+        (*no_config, "--no-config"),
+    ]
+    .into_iter()
+    .find_map(|(is_present, flag)| is_present.then_some(flag));
+
+    if let Some(flag) = conflicting_flag {
+        return Err(cli_error(
+            ErrorKind::ArgumentConflict,
+            format!("Option {discovery_flag} cannot be combined with {flag}"),
+        ));
+    }
+
+    if !target_command.is_empty() {
+        return Err(cli_error(
+            ErrorKind::ArgumentConflict,
+            format!("Option {discovery_flag} cannot be combined with target command arguments"),
+        ));
+    }
+
+    Ok(())
 }
 
 fn ensure_non_empty(value: Option<&str>, flag_name: &str) -> Result<(), clap::Error> {
@@ -326,7 +455,9 @@ mod tests {
             .expect("expected CLI arguments to parse");
         match action {
             Action::Capture(options) => *options,
-            Action::ListThemes | Action::ListWindowThemes => {
+            Action::ListThemes { .. }
+            | Action::ListWindowThemes { .. }
+            | Action::Completions(_) => {
                 panic!("expected Capture action, got discovery action")
             }
         }
@@ -389,6 +520,8 @@ mod tests {
         assert_eq!(options.font, None);
         assert_eq!(options.font_size_pixels, None);
         assert_eq!(options.scale_factor, None);
+        assert_eq!(options.outline_text, None);
+        assert!(!options.json_output);
         assert_eq!(options.config_source, ConfigSource::Default);
     }
 
@@ -911,11 +1044,20 @@ mod tests {
 
         assert_eq!(
             try_parse_from(["snaptty", "--list-themes"]).expect("list themes"),
-            Action::ListThemes
+            Action::ListThemes { json: false }
+        );
+        assert_eq!(
+            try_parse_from(["snaptty", "--list-themes", "--json"]).expect("list themes json"),
+            Action::ListThemes { json: true }
         );
         assert_eq!(
             try_parse_from(["snaptty", "--list-window-themes"]).expect("list window themes"),
-            Action::ListWindowThemes
+            Action::ListWindowThemes { json: false }
+        );
+        assert_eq!(
+            try_parse_from(["snaptty", "--list-window-themes", "--json"])
+                .expect("list window themes json"),
+            Action::ListWindowThemes { json: true }
         );
 
         assert_eq!(
@@ -925,6 +1067,80 @@ mod tests {
         assert_eq!(
             parse_err(&["--list-themes", "-o", "a.png"]).kind(),
             ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            parse_err(&["--list-themes", "--", "ls"]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            parse_err(&["--list-themes", "--no-config"]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            parse_err(&["--list-window-themes", "--theme", "nord"]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+    }
+
+    #[test]
+    fn outline_text_json_and_completions_flags_parse_and_validate() {
+        let outlined_and_json =
+            parse_capture(&["-o", "a.svg", "--outline-text", "--json", "--", "ls"]);
+        assert_eq!(outlined_and_json.outline_text, Some(true));
+        assert!(outlined_and_json.json_output);
+
+        let no_outline = parse_capture(&["-o", "a.svg", "--no-outline-text", "--", "ls"]);
+        assert_eq!(no_outline.outline_text, Some(false));
+        assert!(!no_outline.json_output);
+
+        assert_eq!(
+            parse_err(&[
+                "-o",
+                "a.svg",
+                "--outline-text",
+                "--no-outline-text",
+                "--",
+                "ls"
+            ])
+            .kind(),
+            ErrorKind::ArgumentConflict
+        );
+
+        let stdin_json = parse_capture_with_stdin(&["-o", "a.png", "--json"], StdinKind::Piped);
+        assert_eq!(stdin_json.source, CaptureSource::Stdin);
+        assert!(stdin_json.json_output);
+
+        for (flag_value, expected) in [
+            ("bash", CompletionShell::Bash),
+            ("zsh", CompletionShell::Zsh),
+            ("fish", CompletionShell::Fish),
+            ("powershell", CompletionShell::Powershell),
+        ] {
+            assert_eq!(
+                try_parse_from(["snaptty", "--completions", flag_value]).expect("completions"),
+                Action::Completions(expected)
+            );
+            let script_bytes = generate_completions(expected);
+            let script =
+                String::from_utf8(script_bytes).expect("completion script should be valid UTF-8");
+            assert_ne!(script.trim(), "");
+            assert!(script.contains("snaptty"));
+            assert!(script.contains("outline-text"));
+            assert!(script.contains("json"));
+            assert!(script.contains("completions"));
+        }
+
+        assert_eq!(
+            parse_err(&["--completions", "bash", "--json"]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            parse_err(&["--completions", "bash", "--list-themes"]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            parse_err(&["--completions", "tcsh"]).kind(),
+            ErrorKind::InvalidValue
         );
     }
 
@@ -1001,12 +1217,12 @@ mod tests {
         assert_eq!(
             try_parse_from_with_stdin(["snaptty", "--list-themes"], StdinKind::Piped)
                 .expect("list themes"),
-            Action::ListThemes
+            Action::ListThemes { json: false }
         );
         assert_eq!(
             try_parse_from_with_stdin(["snaptty", "--list-window-themes"], StdinKind::Piped)
                 .expect("list window themes"),
-            Action::ListWindowThemes
+            Action::ListWindowThemes { json: false }
         );
     }
 }

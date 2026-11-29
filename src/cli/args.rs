@@ -1,9 +1,11 @@
 use std::num::{NonZeroU8, NonZeroU16};
 use std::path::PathBuf;
 
-use clap::{Args, Parser};
+use clap::{Args, Parser, ValueHint};
 
-use super::types::{BackgroundSpec, OutputFormat, TimeoutSetting, WindowMode, WindowTheme};
+use super::types::{
+    BackgroundSpec, CompletionShell, OutputFormat, TimeoutSetting, WindowMode, WindowTheme,
+};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -42,7 +44,7 @@ pub(super) struct RawArgs {
 #[command(next_help_heading = "Output")]
 pub(super) struct OutputArgs {
     /// Write the rendered image to PATH (.png or .svg)
-    #[arg(short, long, value_name = "PATH")]
+    #[arg(short, long, value_name = "PATH", value_hint = ValueHint::FilePath)]
     pub(super) output: Option<PathBuf>,
 
     /// Override output format inferred from --output extension
@@ -52,6 +54,10 @@ pub(super) struct OutputArgs {
     /// Copy the rendered PNG image to the system clipboard
     #[arg(short, long)]
     pub(super) clipboard: bool,
+
+    /// Print structured JSON metadata to stdout
+    #[arg(long)]
+    pub(super) json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -62,7 +68,13 @@ pub(super) struct ExecutionArgs {
         clippy::option_option,
         reason = "clap derive uses Option<Option<T>> to distinguish omitted, --shell, and --shell=<SHELL>"
     )]
-    #[arg(long, value_name = "SHELL", num_args = 0..=1, require_equals = true)]
+    #[arg(
+        long,
+        value_name = "SHELL",
+        num_args = 0..=1,
+        require_equals = true,
+        value_hint = ValueHint::ExecutablePath
+    )]
     pub(super) shell: Option<Option<PathBuf>>,
 
     /// Maximum execution or stdin read time before aborting (`0` disables)
@@ -162,6 +174,10 @@ pub(super) struct TitleArgs {
     pub(super) no_title: bool,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "clap derive requires independent bool fields for CLI flags and negated overrides"
+)]
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Styling & Rendering")]
 pub(super) struct StylingArgs {
@@ -208,13 +224,26 @@ pub(super) struct StylingArgs {
     /// Rasterization scale factor for PNG output
     #[arg(long, value_name = "FACTOR", allow_negative_numbers = true)]
     pub(super) scale: Option<NonZeroU8>,
+
+    /// Convert SVG text glyphs into vector paths for font-independent SVGs
+    #[arg(long, conflicts_with = "no_outline_text")]
+    pub(super) outline_text: bool,
+
+    /// Keep SVG text as `<text>` elements (overrides config.toml)
+    #[arg(long, conflicts_with = "outline_text")]
+    pub(super) no_outline_text: bool,
 }
 
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Configuration & Discovery")]
 pub(super) struct ConfigDiscoveryArgs {
     /// Load configuration from a specific TOML file instead of the default location
-    #[arg(long, value_name = "PATH", conflicts_with = "no_config")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with = "no_config",
+        value_hint = ValueHint::FilePath
+    )]
     pub(super) config: Option<PathBuf>,
 
     /// Ignore config.toml and skip first-run config creation
@@ -222,10 +251,14 @@ pub(super) struct ConfigDiscoveryArgs {
     pub(super) no_config: bool,
 
     /// Print available bundled and discovered Kitty color themes and exit
-    #[arg(long, exclusive = true)]
+    #[arg(long, conflicts_with = "list_window_themes")]
     pub(super) list_themes: bool,
 
     /// Print available window themes and exit
-    #[arg(long, exclusive = true)]
+    #[arg(long, conflicts_with = "list_themes")]
     pub(super) list_window_themes: bool,
+
+    /// Print shell completion script for SHELL and exit
+    #[arg(long, value_enum, value_name = "SHELL", exclusive = true)]
+    pub(super) completions: Option<CompletionShell>,
 }

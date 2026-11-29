@@ -27,6 +27,7 @@
 # background = "transparent"
 # padding = 24
 # shadow = true
+# outline_text = false
 
 # Command execution safety
 # timeout = "30s"

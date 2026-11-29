@@ -5,12 +5,13 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use clap::ValueEnum;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub use crate::background::BackgroundSpec;
 
 /// Supported rendered output file formats.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum OutputFormat {
     /// Rasterized Portable Network Graphics image.
     Png,
@@ -18,8 +19,21 @@ pub enum OutputFormat {
     Svg,
 }
 
+/// Supported shells for `--completions <SHELL>` script generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CompletionShell {
+    /// Bash shell (`bash`).
+    Bash,
+    /// Z shell (`zsh`).
+    Zsh,
+    /// Fish shell (`fish`).
+    Fish,
+    /// PowerShell (`powershell`).
+    Powershell,
+}
+
 /// Built-in window chrome frame styles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WindowTheme {
     /// Clean, platform-neutral window frame.
@@ -240,6 +254,10 @@ pub struct CaptureOptions {
     pub font_size_pixels: Option<NonZeroU16>,
     /// Rasterization scale factor override for PNG output.
     pub scale_factor: Option<NonZeroU8>,
+    /// Whether to convert SVG text glyphs into vector paths.
+    pub outline_text: Option<bool>,
+    /// Whether to emit structured JSON metadata to stdout.
+    pub json_output: bool,
     /// Configuration file selection.
     pub config_source: ConfigSource,
 }
@@ -250,9 +268,17 @@ pub enum Action {
     /// Execute a command and produce a screenshot.
     Capture(Box<CaptureOptions>),
     /// Print available Kitty color themes and exit.
-    ListThemes,
+    ListThemes {
+        /// Emit structured JSON instead of human-readable text.
+        json: bool,
+    },
     /// Print available window themes and exit.
-    ListWindowThemes,
+    ListWindowThemes {
+        /// Emit structured JSON instead of human-readable text.
+        json: bool,
+    },
+    /// Print a shell completion script and exit.
+    Completions(CompletionShell),
 }
 
 /// Infers an [`OutputFormat`] from a file path extension case-insensitively.

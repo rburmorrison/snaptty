@@ -20,7 +20,9 @@ pub use io::{
     ThemeSearchDirs, default_theme_search_dirs, kitty_cache_archive_from, kitty_themes_dir_from,
     list_themes, list_themes_from, load_theme, load_theme_from,
 };
-pub use listing::{ThemeListStyle, format_theme_list, format_theme_list_with_style};
+pub use listing::{
+    ThemeListStyle, format_theme_list, format_theme_list_with_style, ordered_themes_for_listing,
+};
 pub use matching::{normalize_theme_key, slugify_theme_name};
 pub use parser::parse_kitty_theme;
 pub use types::{

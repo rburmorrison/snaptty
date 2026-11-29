@@ -1,6 +1,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use serde::Serialize;
+
 use crate::cli::WindowMode;
 
 /// WCAG 2.x relative luminance threshold separating dark and light backgrounds.
@@ -151,7 +153,8 @@ fn blend_channel(from: u8, to: u8, weight: f64) -> u8 {
 }
 
 /// Concrete light or dark variant resolved from [`WindowMode`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ResolvedWindowMode {
     /// Light window chrome variant.
     Light,

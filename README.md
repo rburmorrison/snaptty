@@ -28,12 +28,67 @@ snaptty --clipboard -- ls -la
 # Customize the color theme, window chrome, and backdrop
 snaptty --theme "Tokyo Night" --window-theme macos --background "linear-gradient(135deg, #1a1b26, #414868)" --output tests.png -- cargo test
 
-# Render piped ANSI output as an SVG with a custom title
-git log --oneline --color=always -n 10 | snaptty --title="Recent Commits" --output log.svg
+# Render piped ANSI output as a font-independent outlined SVG with JSON metadata
+git log --oneline --color=always -n 10 | snaptty --title="Recent Commits" --outline-text --json --output log.svg
 
 # List available color themes
 snaptty --list-themes
 ```
+
+## Shell Completions
+
+Generate static shell completions with `snaptty --completions <SHELL>` for Bash, Zsh, Fish, or PowerShell.
+
+<details>
+<summary>Bash</summary>
+
+```bash
+mkdir -p ~/.local/share/bash-completion/completions
+snaptty --completions bash > ~/.local/share/bash-completion/completions/snaptty
+```
+
+Restart your shell (or `source` the file directly, or add `eval "$(snaptty --completions bash)"` to `~/.bashrc`).
+
+</details>
+
+<details>
+<summary>Zsh</summary>
+
+```bash
+mkdir -p ~/.zfunc
+snaptty --completions zsh > ~/.zfunc/_snaptty
+```
+
+Ensure `fpath=(~/.zfunc $fpath)` appears before `autoload -Uz compinit && compinit` in `~/.zshrc`, then restart your shell.
+
+</details>
+
+<details>
+<summary>Fish</summary>
+
+```bash
+mkdir -p ~/.config/fish/completions
+snaptty --completions fish > ~/.config/fish/completions/snaptty.fish
+```
+
+Fish loads completions from this directory automatically.
+
+</details>
+
+<details>
+<summary>PowerShell</summary>
+
+Add completions directly to your `$PROFILE` (or load dynamically on startup):
+
+```powershell
+snaptty --completions powershell >> $PROFILE
+# Or evaluate dynamically in $PROFILE:
+# snaptty --completions powershell | Out-String | Invoke-Expression
+```
+
+Restart PowerShell for the updated `$PROFILE` to take effect.
+
+</details>
 
 ## Themes
 

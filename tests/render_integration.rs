@@ -1,7 +1,10 @@
 use std::io::Write as _;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
-use resvg::tiny_skia::Pixmap;
+use resvg::tiny_skia::{Pixmap, Transform};
+use resvg::usvg::{Options, Tree, fontdb};
+use serde_json::Value;
 
 const fn snaptty_bin() -> &'static str {
     env!("CARGO_BIN_EXE_snaptty")
@@ -497,4 +500,271 @@ fn cli_renders_piped_stdin_titles_and_empty_input() {
         Pixmap::decode_png(&std::fs::read(&empty_png_path).expect("read empty piped PNG"))
             .expect("decode empty piped PNG");
     assert!(empty_pixmap.width() > 0 && empty_pixmap.height() > 0);
+}
+
+#[test]
+fn cli_outlines_svg_text_into_font_independent_paths_and_ignores_png() {
+    let temp_dir = tempfile::tempdir().expect("create temp dir");
+    let svg_path = temp_dir.path().join("outlined.svg");
+    let png_path = temp_dir.path().join("ignored-outline.png");
+
+    let svg_output = Command::new(snaptty_bin())
+        .args([
+            "--no-config",
+            "--outline-text",
+            "-o",
+            svg_path.to_str().expect("utf-8 svg path"),
+            "--",
+            "sh",
+            "-c",
+            "printf '\\033[36moutlined-hello\\033[0m\\n'",
+        ])
+        .output()
+        .expect("run snaptty with --outline-text for SVG");
+
+    assert_eq!(
+        svg_output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&svg_output.stderr)
+    );
+    assert_eq!(svg_output.stdout, b"");
+
+    let svg = std::fs::read_to_string(&svg_path).expect("read outlined SVG");
+    assert!(!svg.contains("<text"));
+    assert!(!svg.contains("<tspan"));
+    assert!(!svg.contains("font-family="));
+    assert!(svg.contains("<path"));
+
+    let empty_options = Options {
+        fontdb: Arc::new(fontdb::Database::new()),
+        ..Options::default()
+    };
+    let tree = Tree::from_str(&svg, &empty_options).expect("parse outlined SVG without fonts");
+    let size = tree.size();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rendered test SVG dimensions are positive and bounded"
+    )]
+    let mut pixmap = Pixmap::new(size.width().ceil() as u32, size.height().ceil() as u32)
+        .expect("allocate pixmap");
+    resvg::render(&tree, Transform::identity(), &mut pixmap.as_mut());
+
+    let cyan_pixels = pixmap
+        .pixels()
+        .iter()
+        .filter(|pixel| pixel.green() > 120 && pixel.blue() > 120 && pixel.red() < 50)
+        .count();
+    assert!(
+        cyan_pixels > 20,
+        "expected visible cyan outlined glyph pixels without fonts, found {cyan_pixels}"
+    );
+
+    let png_output = Command::new(snaptty_bin())
+        .args([
+            "--no-config",
+            "--outline-text",
+            "-o",
+            png_path.to_str().expect("utf-8 png path"),
+            "--",
+            "echo",
+            "ok",
+        ])
+        .output()
+        .expect("run snaptty with --outline-text for PNG");
+    assert_eq!(png_output.status.code(), Some(0));
+    assert_eq!(png_output.stdout, b"");
+    let pixmap =
+        Pixmap::decode_png(&std::fs::read(&png_path).expect("read png")).expect("decode PNG");
+    assert!(pixmap.width() > 0 && pixmap.height() > 0);
+}
+
+#[test]
+fn cli_emits_structured_json_for_png_and_svg_captures() {
+    let temp_dir = tempfile::tempdir().expect("create temp dir");
+    let png_path = temp_dir.path().join("meta.png");
+    let svg_path = temp_dir.path().join("meta.svg");
+
+    let png_run = Command::new(snaptty_bin())
+        .args([
+            "--no-config",
+            "--json",
+            "-o",
+            png_path.to_str().expect("utf-8 png path"),
+            "--",
+            "echo",
+            "json-png",
+        ])
+        .output()
+        .expect("run snaptty --json for PNG");
+    assert_eq!(png_run.status.code(), Some(0));
+    assert_eq!(png_run.stderr, b"");
+    let png_stdout = String::from_utf8(png_run.stdout).expect("utf-8 stdout");
+    assert_eq!(png_stdout.lines().count(), 1);
+    let png_meta: Value = serde_json::from_str(&png_stdout).expect("valid PNG JSON");
+    let png_bytes = std::fs::read(&png_path).expect("read meta.png");
+    let png_pixmap = Pixmap::decode_png(&png_bytes).expect("decode meta.png");
+    assert_eq!(png_meta["output"]["file"]["format"], "png");
+    assert_eq!(png_meta["output"]["file"]["bytes"], png_bytes.len());
+    assert_eq!(png_meta["output"]["file"]["outlined_text"], false);
+    assert_eq!(png_meta["dimensions"]["pixel_width"], png_pixmap.width());
+    assert_eq!(png_meta["dimensions"]["pixel_height"], png_pixmap.height());
+    assert_eq!(png_meta["dimensions"]["scale"], 2);
+    assert_eq!(png_meta["capture"]["source"], "command");
+    assert_eq!(png_meta["capture"]["exit_code"], 0);
+    assert_eq!(png_meta["capture"]["process_exit_code"], 0);
+
+    let svg_run = Command::new(snaptty_bin())
+        .args([
+            "--no-config",
+            "--json",
+            "--outline-text",
+            "--max-rows",
+            "1",
+            "-o",
+            svg_path.to_str().expect("utf-8 svg path"),
+            "--",
+            "sh",
+            "-c",
+            "printf '\\033]2;SVG JSON Title\\007line-1\\nline-2\\nline-3\\n'",
+        ])
+        .output()
+        .expect("run snaptty --json for SVG");
+    assert_eq!(svg_run.status.code(), Some(0));
+    let svg_meta: Value = serde_json::from_slice(&svg_run.stdout).expect("valid SVG JSON");
+    assert_eq!(svg_meta["output"]["file"]["format"], "svg");
+    assert_eq!(svg_meta["output"]["file"]["outlined_text"], true);
+    assert_eq!(svg_meta["dimensions"]["pixel_width"], Value::Null);
+    assert_eq!(svg_meta["dimensions"]["pixel_height"], Value::Null);
+    assert_eq!(svg_meta["dimensions"]["scale"], Value::Null);
+    assert_eq!(svg_meta["terminal"]["truncated_rows"], 2);
+    assert_eq!(svg_meta["terminal"]["title"], "SVG JSON Title");
+}
+
+#[test]
+fn cli_emits_structured_json_for_exit_codes_stdin_and_errors() {
+    let temp_dir = tempfile::tempdir().expect("create temp dir");
+    let nonzero_path = temp_dir.path().join("nonzero.png");
+    let ignored_path = temp_dir.path().join("ignored.png");
+    let stdin_path = temp_dir.path().join("stdin.png");
+
+    let nonzero_run = Command::new(snaptty_bin())
+        .args([
+            "--no-config",
+            "--json",
+            "-o",
+            nonzero_path.to_str().expect("utf-8 nonzero path"),
+            "--",
+            "sh",
+            "-c",
+            "echo failing; exit 7",
+        ])
+        .output()
+        .expect("run snaptty --json with failing command");
+    assert_eq!(nonzero_run.status.code(), Some(7));
+    assert!(nonzero_path.exists());
+    let nonzero_meta: Value =
+        serde_json::from_slice(&nonzero_run.stdout).expect("valid nonzero JSON");
+    assert_eq!(nonzero_meta["capture"]["exit_code"], 7);
+    assert_eq!(nonzero_meta["capture"]["ignored_exit_code"], false);
+    assert_eq!(nonzero_meta["capture"]["process_exit_code"], 7);
+
+    let ignored_run = Command::new(snaptty_bin())
+        .args([
+            "--no-config",
+            "--json",
+            "--ignore-exit-code",
+            "-o",
+            ignored_path.to_str().expect("utf-8 ignored path"),
+            "--",
+            "sh",
+            "-c",
+            "echo failing; exit 7",
+        ])
+        .output()
+        .expect("run snaptty --json with --ignore-exit-code");
+    assert_eq!(ignored_run.status.code(), Some(0));
+    let ignored_meta: Value =
+        serde_json::from_slice(&ignored_run.stdout).expect("valid ignored JSON");
+    assert_eq!(ignored_meta["capture"]["exit_code"], 7);
+    assert_eq!(ignored_meta["capture"]["ignored_exit_code"], true);
+    assert_eq!(ignored_meta["capture"]["process_exit_code"], 0);
+
+    let stdin_run = run_piped_capture(
+        &[
+            "--no-config",
+            "--json",
+            "-o",
+            stdin_path.to_str().expect("utf-8 stdin path"),
+        ],
+        b"piped-json\n",
+    );
+    assert_eq!(stdin_run.status.code(), Some(0));
+    let stdin_meta: Value = serde_json::from_slice(&stdin_run.stdout).expect("valid stdin JSON");
+    assert_eq!(stdin_meta["capture"]["source"], "stdin");
+    assert_eq!(stdin_meta["capture"]["exit_code"], Value::Null);
+    assert_eq!(stdin_meta["terminal"]["prompt_rows"], 0);
+    assert_eq!(stdin_meta["capture"]["process_exit_code"], 0);
+
+    let error_run = Command::new(snaptty_bin())
+        .args([
+            "--no-config",
+            "--json",
+            "--theme",
+            "nonexistent-snaptty-theme-xyz",
+            "-o",
+            temp_dir
+                .path()
+                .join("unused.png")
+                .to_str()
+                .expect("utf-8 path"),
+            "--",
+            "echo",
+            "hi",
+        ])
+        .output()
+        .expect("run snaptty --json with invalid theme");
+    assert_ne!(error_run.status.code(), Some(0));
+    assert_eq!(error_run.stdout, b"");
+    assert_ne!(error_run.stderr, b"");
+}
+
+#[test]
+fn cli_supports_discovery_json_and_shell_completions() {
+    let themes_run = Command::new(snaptty_bin())
+        .args(["--list-themes", "--json"])
+        .output()
+        .expect("run --list-themes --json");
+    assert_eq!(themes_run.status.code(), Some(0));
+    assert_eq!(themes_run.stderr, b"");
+    let themes_json: Value =
+        serde_json::from_slice(&themes_run.stdout).expect("valid --list-themes JSON");
+    let themes = themes_json["themes"].as_array().expect("themes array");
+    assert!(themes.iter().any(|entry| entry["name"] == "default-dark"));
+
+    let window_themes_run = Command::new(snaptty_bin())
+        .args(["--list-window-themes", "--json"])
+        .output()
+        .expect("run --list-window-themes --json");
+    assert_eq!(window_themes_run.status.code(), Some(0));
+    assert_eq!(window_themes_run.stderr, b"");
+    let window_json: Value =
+        serde_json::from_slice(&window_themes_run.stdout).expect("valid --list-window-themes JSON");
+    assert_eq!(
+        window_json["window_themes"].as_array().map(Vec::len),
+        Some(4)
+    );
+
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let comp_run = Command::new(snaptty_bin())
+            .args(["--completions", shell])
+            .output()
+            .expect("run --completions");
+        assert_eq!(comp_run.status.code(), Some(0));
+        assert_eq!(comp_run.stderr, b"");
+        let script = String::from_utf8(comp_run.stdout).expect("valid UTF-8 completion script");
+        assert_ne!(script.trim(), "");
+        assert!(script.contains("snaptty"));
+    }
 }
