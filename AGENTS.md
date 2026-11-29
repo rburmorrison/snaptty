@@ -4,7 +4,6 @@ snaptty is a CLI tool that creates styled screenshots from CLI commands.
 
 ## Repository Rules
 
-- Read `docs/design.md` before starting any task, and update its implementation status as work progresses.
 - Update `THIRD_PARTY_NOTICES.md` with upstream attribution and required license text whenever adding, updating, or removing bundled third-party assets (such as color themes or fonts).
 - Regenerate `resources/themes/kitty-themes.zip` and `THIRD_PARTY_THEMES.md` with `cargo run -p xtask -- sync-kitty-themes --archive <ZIP> --commit <SHA>` from a pinned `kovidgoyal/kitty-themes` commit instead of editing them by hand.
 - Add, remove, and upgrade dependencies with `cargo add`, `cargo remove`, and `cargo update`, not by hand-editing manifests or lockfiles.
