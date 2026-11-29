@@ -28,6 +28,7 @@ enum RunnerEvent {
 
 struct ProcessHandles {
     killer: Box<dyn ChildKiller + Send + Sync>,
+    #[cfg(unix)]
     child_pid: Option<u32>,
     #[cfg(unix)]
     pgrp_leader: Option<libc::pid_t>,
@@ -78,6 +79,7 @@ pub(super) fn execute_prepared(
 
     let mut handles = ProcessHandles {
         killer: child.clone_killer(),
+        #[cfg(unix)]
         child_pid: child.process_id(),
         #[cfg(unix)]
         pgrp_leader: pair.master.process_group_leader(),
