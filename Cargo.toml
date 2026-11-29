@@ -16,7 +16,18 @@ allow_attributes_without_reason = "deny"
 name = "snaptty"
 version = "0.1.0"
 edition = "2024"
+description = "Create styled PNG and SVG screenshots from CLI commands or piped stdin"
 license = "AGPL-3.0-or-later"
+readme = "README.md"
+repository = "https://github.com/rburmorrison/snaptty"
+keywords = ["cli", "terminal", "screenshot", "pty", "svg"]
+categories = ["command-line-utilities", "multimedia::images"]
+exclude = [
+    "/.gitignore",
+    "/AGENTS.md",
+    "/clippy.toml",
+    "/docs",
+]
 
 [dependencies]
 anyhow = "1.0.105"

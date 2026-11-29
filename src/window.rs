@@ -48,10 +48,6 @@ pub const WINDOW_THEMES: [WindowThemeInfo; 4] = [
 ];
 
 /// Resolves window chrome geometry and colors for the requested theme, mode, and color palette.
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "all built-in window themes currently resolve infallibly; Result signature preserved for API stability"
-)]
 pub fn resolve_window_chrome(
     window_theme: WindowTheme,
     window_mode: WindowMode,

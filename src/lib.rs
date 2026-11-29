@@ -1,11 +1,29 @@
+//! `snaptty` is a cross-platform CLI tool that runs commands in a real pseudo-terminal
+//! (or reads piped stdin) and renders styled PNG and SVG screenshots.
+//!
+//! Install the CLI with `cargo install snaptty` and see the
+//! [repository README](https://github.com/rburmorrison/snaptty) for usage and examples.
+//!
+//! This library target exists to support the `snaptty` binary, integration tests, and
+//! workspace tooling; its internal modules are hidden and are not a stable public API.
+
+#[doc(hidden)]
 pub mod background;
+#[doc(hidden)]
 pub mod cli;
+#[doc(hidden)]
 pub mod clipboard;
+#[doc(hidden)]
 pub mod config;
+#[doc(hidden)]
 pub mod render;
+#[doc(hidden)]
 pub mod runner;
+#[doc(hidden)]
 pub mod terminal;
+#[doc(hidden)]
 pub mod theme;
+#[doc(hidden)]
 pub mod window;
 
 use std::fs;
@@ -21,6 +39,7 @@ use cli::{Action, OutputFormat};
 ///
 /// Returns an error if configuration loading, theme loading, window chrome resolution, font
 /// loading, command execution, or rendering/writing output fails.
+#[doc(hidden)]
 pub fn run() -> anyhow::Result<ExitCode> {
     let action = cli::parse();
 

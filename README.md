@@ -2,6 +2,20 @@
 
 `snaptty` is a cross-platform CLI tool that runs commands in a real pseudo-terminal (or reads piped stdin) and renders styled PNG and SVG screenshots.
 
+## Installation
+
+```bash
+cargo install snaptty
+```
+
+Or use `--locked` to build with the tested `Cargo.lock` dependency versions:
+
+```bash
+cargo install --locked snaptty
+```
+
+> **Clipboard note:** `--clipboard` works out of the box on macOS, Windows, and WSL. On Linux, it uses `wl-copy` (Wayland) or `xclip` (X11).
+
 ## Quick Start
 
 ```bash
@@ -31,7 +45,7 @@ snaptty --list-themes
 snaptty --window-theme generic --theme "Tokyo Night" --background "linear-gradient(135deg, #667eea, #764ba2)" --max-rows 14 --output theme-generic-tokyo-night.png -- snaptty --list-themes
 ```
 
-![generic window theme with Tokyo Night color theme](docs/images/theme-generic-tokyo-night.png)
+![generic window theme with Tokyo Night color theme](https://raw.githubusercontent.com/rburmorrison/snaptty/main/docs/images/theme-generic-tokyo-night.png)
 
 ### `macos` + Catppuccin-Latte
 
@@ -39,7 +53,7 @@ snaptty --window-theme generic --theme "Tokyo Night" --background "linear-gradie
 snaptty --window-theme macos --theme Catppuccin-Latte --background "linear-gradient(135deg, #667eea, #764ba2)" --max-rows 14 --output theme-macos-catppuccin-latte.png -- snaptty --list-themes
 ```
 
-![macos window theme with Catppuccin-Latte color theme](docs/images/theme-macos-catppuccin-latte.png)
+![macos window theme with Catppuccin-Latte color theme](https://raw.githubusercontent.com/rburmorrison/snaptty/main/docs/images/theme-macos-catppuccin-latte.png)
 
 ### `windows` + Dracula
 
@@ -47,7 +61,7 @@ snaptty --window-theme macos --theme Catppuccin-Latte --background "linear-gradi
 snaptty --window-theme windows --theme Dracula --background "linear-gradient(135deg, #667eea, #764ba2)" --max-rows 14 --output theme-windows-dracula.png -- snaptty --list-themes
 ```
 
-![windows window theme with Dracula color theme](docs/images/theme-windows-dracula.png)
+![windows window theme with Dracula color theme](https://raw.githubusercontent.com/rburmorrison/snaptty/main/docs/images/theme-windows-dracula.png)
 
 ### `linux` + Gruvbox Dark
 
@@ -55,13 +69,13 @@ snaptty --window-theme windows --theme Dracula --background "linear-gradient(135
 snaptty --window-theme linux --theme "Gruvbox Dark" --background "linear-gradient(135deg, #667eea, #764ba2)" --max-rows 14 --output theme-linux-gruvbox-dark.png -- snaptty --list-themes
 ```
 
-![linux window theme with Gruvbox Dark color theme](docs/images/theme-linux-gruvbox-dark.png)
+![linux window theme with Gruvbox Dark color theme](https://raw.githubusercontent.com/rburmorrison/snaptty/main/docs/images/theme-linux-gruvbox-dark.png)
 
 ## License and Acknowledgements
 
-`snaptty` is licensed under the [GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](LICENSE).
+`snaptty` is licensed under the [GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](https://github.com/rburmorrison/snaptty/blob/main/LICENSE).
 
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [THIRD_PARTY_THEMES.md](THIRD_PARTY_THEMES.md) for full third-party attribution and license texts.
+See [THIRD_PARTY_NOTICES.md](https://github.com/rburmorrison/snaptty/blob/main/THIRD_PARTY_NOTICES.md) and [THIRD_PARTY_THEMES.md](https://github.com/rburmorrison/snaptty/blob/main/THIRD_PARTY_THEMES.md) for full third-party attribution and license texts.
 
 `snaptty` builds on and bundles the following major projects:
 
