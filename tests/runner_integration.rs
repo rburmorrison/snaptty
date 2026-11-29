@@ -21,14 +21,22 @@ const fn snaptty_bin() -> &'static str {
 
 #[test]
 fn runner_captures_direct_command_output_and_exit_code() {
+    #[cfg(windows)]
+    let (program, arguments) = (
+        String::from("cmd.exe"),
+        vec![String::from("/C"), String::from("echo hello snaptty")],
+    );
+    #[cfg(not(windows))]
+    let (program, arguments) = (
+        String::from("sh"),
+        vec![
+            String::from("-c"),
+            String::from("printf 'hello snaptty\\n'"),
+        ],
+    );
+
     let config = RunnerConfig {
-        command: CommandInvocation::Direct {
-            program: String::from("sh"),
-            arguments: vec![
-                String::from("-c"),
-                String::from("printf 'hello snaptty\\n'"),
-            ],
-        },
+        command: CommandInvocation::Direct { program, arguments },
         dimensions: default_dimensions(),
         timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
         max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
@@ -95,10 +103,15 @@ fn runner_configures_real_pty_environment_and_dimensions() {
 
 #[test]
 fn runner_executes_shell_pipelines() {
+    #[cfg(windows)]
+    let (shell_command, expected_substring) = ("echo hello | findstr hello", "hello");
+    #[cfg(not(windows))]
+    let (shell_command, expected_substring) = ("echo hello | tr a-z A-Z", "HELLO");
+
     let config = RunnerConfig {
         command: CommandInvocation::Shell {
             shell: ShellProgram::Default,
-            command: String::from("echo hello | tr a-z A-Z"),
+            command: String::from(shell_command),
         },
         dimensions: default_dimensions(),
         timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
@@ -110,9 +123,13 @@ fn runner_executes_shell_pipelines() {
     assert!(capture.exit_status.is_success());
 
     let text = String::from_utf8_lossy(&capture.bytes);
-    assert!(text.contains("HELLO"), "unexpected shell output: {text:?}");
+    assert!(
+        text.contains(expected_substring),
+        "unexpected shell output: {text:?}"
+    );
 }
 
+#[cfg(unix)]
 #[test]
 fn runner_preserves_grouped_arguments_in_direct_mode() {
     let config = RunnerConfig {
@@ -220,11 +237,25 @@ fn runner_answers_osc_color_and_da1_queries_without_stalling() {
 
 #[test]
 fn runner_terminates_direct_and_shell_process_trees_on_timeout() {
+    #[cfg(windows)]
+    let (direct_program, direct_arguments, shell_sleep_command) = (
+        String::from("ping"),
+        vec![
+            String::from("-n"),
+            String::from("11"),
+            String::from("127.0.0.1"),
+        ],
+        "ping -n 11 127.0.0.1",
+    );
+    #[cfg(not(windows))]
+    let (direct_program, direct_arguments, shell_sleep_command) =
+        (String::from("sleep"), vec![String::from("10")], "sleep 10");
+
     let direct_started = Instant::now();
     let direct_config = RunnerConfig {
         command: CommandInvocation::Direct {
-            program: String::from("sleep"),
-            arguments: vec![String::from("10")],
+            program: direct_program,
+            arguments: direct_arguments,
         },
         dimensions: default_dimensions(),
         timeout: TimeoutSetting::Limited(Duration::from_millis(200)),
@@ -247,7 +278,7 @@ fn runner_terminates_direct_and_shell_process_trees_on_timeout() {
     let shell_config = RunnerConfig {
         command: CommandInvocation::Shell {
             shell: ShellProgram::Default,
-            command: String::from("sleep 10"),
+            command: String::from(shell_sleep_command),
         },
         dimensions: default_dimensions(),
         timeout: TimeoutSetting::Limited(Duration::from_millis(200)),
@@ -322,15 +353,30 @@ fn cli_binary_writes_screenshots_and_propagates_or_ignores_exit_codes() {
     let svg_path = temp_dir.path().join("failing.svg");
     let png_path = temp_dir.path().join("ignored.png");
 
+    #[cfg(windows)]
+    let (shell_bin, shell_flag, failing_script, ignored_script) = (
+        "cmd",
+        "/C",
+        "echo failing-output & exit 42",
+        "echo ignored-output & exit 42",
+    );
+    #[cfg(not(windows))]
+    let (shell_bin, shell_flag, failing_script, ignored_script) = (
+        "sh",
+        "-c",
+        "echo failing-output; exit 42",
+        "echo ignored-output; exit 42",
+    );
+
     let failing = Command::new(snaptty_bin())
         .args([
             "--no-config",
             "-o",
             svg_path.to_str().expect("utf-8 svg path"),
             "--",
-            "sh",
-            "-c",
-            "echo failing-output; exit 42",
+            shell_bin,
+            shell_flag,
+            failing_script,
         ])
         .output()
         .expect("run snaptty binary");
@@ -359,9 +405,9 @@ fn cli_binary_writes_screenshots_and_propagates_or_ignores_exit_codes() {
             png_path.to_str().expect("utf-8 png path"),
             "--ignore-exit-code",
             "--",
-            "sh",
-            "-c",
-            "echo ignored-output; exit 42",
+            shell_bin,
+            shell_flag,
+            ignored_script,
         ])
         .output()
         .expect("run snaptty binary with --ignore-exit-code");
@@ -375,6 +421,12 @@ fn cli_binary_writes_screenshots_and_propagates_or_ignores_exit_codes() {
 
 #[test]
 fn cli_binary_fails_nonzero_with_empty_stdout_on_timeout_even_when_ignoring_exit_code() {
+    #[cfg(windows)]
+    let (shell_bin, shell_flag, timeout_script) =
+        ("cmd", "/C", "echo partial & ping -n 6 127.0.0.1 >nul");
+    #[cfg(not(windows))]
+    let (shell_bin, shell_flag, timeout_script) = ("sh", "-c", "echo partial; sleep 5");
+
     let output = Command::new(snaptty_bin())
         .args([
             "--no-config",
@@ -384,9 +436,9 @@ fn cli_binary_fails_nonzero_with_empty_stdout_on_timeout_even_when_ignoring_exit
             "200ms",
             "--ignore-exit-code",
             "--",
-            "sh",
-            "-c",
-            "echo partial; sleep 5",
+            shell_bin,
+            shell_flag,
+            timeout_script,
         ])
         .output()
         .expect("run snaptty binary with timeout");

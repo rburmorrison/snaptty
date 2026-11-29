@@ -10,13 +10,69 @@ const fn snaptty_bin() -> &'static str {
     env!("CARGO_BIN_EXE_snaptty")
 }
 
+fn echo_command_args(text: &str) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        vec![
+            String::from("cmd"),
+            String::from("/C"),
+            format!("echo {text}"),
+        ]
+    }
+    #[cfg(not(windows))]
+    {
+        vec![String::from("echo"), String::from(text)]
+    }
+}
+
+fn echo_and_exit_command_args(text: &str, code: u8) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        vec![
+            String::from("cmd"),
+            String::from("/C"),
+            format!("echo {text} & exit {code}"),
+        ]
+    }
+    #[cfg(not(windows))]
+    {
+        vec![
+            String::from("sh"),
+            String::from("-c"),
+            format!("echo {text}; exit {code}"),
+        ]
+    }
+}
+
+fn run_ansi_capture(
+    base_args: &[&str],
+    sh_script: &str,
+    piped_bytes: &[u8],
+) -> std::process::Output {
+    #[cfg(not(windows))]
+    {
+        let _ = piped_bytes;
+        let mut cmd_args = base_args.to_vec();
+        cmd_args.extend(["--", "sh", "-c", sh_script]);
+        Command::new(snaptty_bin())
+            .args(&cmd_args)
+            .output()
+            .expect("run snaptty binary")
+    }
+    #[cfg(windows)]
+    {
+        let _ = sh_script;
+        run_piped_capture(base_args, piped_bytes)
+    }
+}
+
 #[test]
 fn cli_renders_svg_with_ansi_gradient_truncation_and_osc_title() {
     let temp_dir = tempfile::tempdir().expect("create temp dir");
     let svg_path = temp_dir.path().join("nested/capture.svg");
 
-    let output = Command::new(snaptty_bin())
-        .args([
+    let output = run_ansi_capture(
+        &[
             "--no-config",
             "-o",
             svg_path.to_str().expect("utf-8 svg path"),
@@ -26,13 +82,10 @@ fn cli_renders_svg_with_ansi_gradient_truncation_and_osc_title() {
             "linear-gradient(135deg, #667eea, #764ba2)",
             "--padding",
             "20",
-            "--",
-            "sh",
-            "-c",
-            "printf '\\033]2;Custom OSC Title\\007\\033[32mgreen\\033[0m\\n'; seq 2 4 | sed 's/^/out-line-/'",
-        ])
-        .output()
-        .expect("run snaptty binary");
+        ],
+        "printf '\\033]2;Custom OSC Title\\007\\033[32mgreen\\033[0m\\n'; seq 2 4 | sed 's/^/out-line-/'",
+        b"\x1b]2;Custom OSC Title\x07\x1b[32mgreen\x1b[0m\nout-line-2\nout-line-3\nout-line-4\n",
+    );
 
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, b"");
@@ -57,10 +110,11 @@ fn cli_renders_png_with_hidpi_scaling_and_visible_nerd_font_glyphs() {
     let blank_path = temp_dir.path().join("blank.png");
 
     let script = "printf '\\033[36m\\xee\\x82\\xb0 \\xef\\x81\\xbb folder\\033[0m\\n'";
+    let nerd_input = b"\x1b[36m\xee\x82\xb0 \xef\x81\xbb folder\x1b[0m\n";
 
     for (path, scale) in [(&png_1x_path, "1"), (&png_2x_path, "2")] {
-        let output = Command::new(snaptty_bin())
-            .args([
+        let output = run_ansi_capture(
+            &[
                 "--no-config",
                 "--no-prompt",
                 "--no-title",
@@ -71,13 +125,10 @@ fn cli_renders_png_with_hidpi_scaling_and_visible_nerd_font_glyphs() {
                 scale,
                 "-o",
                 path.to_str().expect("utf-8 png path"),
-                "--",
-                "sh",
-                "-c",
-                script,
-            ])
-            .output()
-            .expect("run snaptty binary for nerd font PNG");
+            ],
+            script,
+            nerd_input,
+        );
         assert_eq!(
             output.status.code(),
             Some(0),
@@ -86,8 +137,8 @@ fn cli_renders_png_with_hidpi_scaling_and_visible_nerd_font_glyphs() {
         );
     }
 
-    let blank_output = Command::new(snaptty_bin())
-        .args([
+    let blank_output = run_ansi_capture(
+        &[
             "--no-config",
             "--no-prompt",
             "--no-title",
@@ -102,13 +153,10 @@ fn cli_renders_png_with_hidpi_scaling_and_visible_nerd_font_glyphs() {
             "1",
             "-o",
             blank_path.to_str().expect("utf-8 blank png path"),
-            "--",
-            "sh",
-            "-c",
-            "true",
-        ])
-        .output()
-        .expect("run snaptty binary for blank comparison");
+        ],
+        "true",
+        b"",
+    );
     assert_eq!(blank_output.status.code(), Some(0));
 
     let pixmap_1x = Pixmap::decode_png(&std::fs::read(&png_1x_path).expect("read 1x png"))
@@ -138,18 +186,19 @@ fn cli_renders_png_with_hidpi_scaling_and_visible_nerd_font_glyphs() {
 fn cli_reports_clear_error_for_missing_font() {
     let temp_dir = tempfile::tempdir().expect("create temp dir");
     let out_path = temp_dir.path().join("unused.png");
+    let echo_args = echo_command_args("hi");
+    let mut cmd_args = vec![
+        "--no-config",
+        "--font",
+        "/nonexistent/snaptty-font.ttf",
+        "-o",
+        out_path.to_str().expect("utf-8 path"),
+        "--",
+    ];
+    cmd_args.extend(echo_args.iter().map(String::as_str));
 
     let missing_font = Command::new(snaptty_bin())
-        .args([
-            "--no-config",
-            "--font",
-            "/nonexistent/snaptty-font.ttf",
-            "-o",
-            out_path.to_str().expect("utf-8 path"),
-            "--",
-            "echo",
-            "hi",
-        ])
+        .args(&cmd_args)
         .output()
         .expect("run snaptty with missing font");
     assert_ne!(missing_font.status.code(), Some(0));
@@ -219,6 +268,7 @@ fn cli_renders_platform_window_themes_as_valid_svgs_and_pngs() {
         let svg_path = temp_dir.path().join(format!("{label}.svg"));
         let png_path = temp_dir.path().join(format!("{label}.png"));
 
+        let echo_args = echo_command_args("hello");
         for (format_flag, out_path) in [("--output", &svg_path), ("--output", &png_path)] {
             let mut cmd_args = vec!["--no-config"];
             cmd_args.extend(args.iter().copied());
@@ -226,9 +276,8 @@ fn cli_renders_platform_window_themes_as_valid_svgs_and_pngs() {
                 format_flag,
                 out_path.to_str().expect("utf-8 output path"),
                 "--",
-                "echo",
-                "hello",
             ]);
+            cmd_args.extend(echo_args.iter().map(String::as_str));
 
             let output = Command::new(snaptty_bin())
                 .args(&cmd_args)
@@ -276,10 +325,17 @@ fn cli_renders_seamless_box_and_block_primitives_without_gaps_or_dim_knots() {
         "printf '\\033[38;2;97;175;239m████\\033[0m  \\033[2m└─┘\\033[0m\\n';",
         "printf '\\033[38;2;255;255;255;48;2;40;44;52m▀▄\\033[0m  ╱╲\\n';",
     );
+    let box_input = concat!(
+        "\x1b[38;2;97;175;239m████\x1b[0m  \x1b[2m┌─┐\x1b[0m\n",
+        "\x1b[38;2;97;175;239m████\x1b[0m  \x1b[2m│ │\x1b[0m\n",
+        "\x1b[38;2;97;175;239m████\x1b[0m  \x1b[2m└─┘\x1b[0m\n",
+        "\x1b[38;2;255;255;255;48;2;40;44;52m▀▄\x1b[0m  ╱╲\n",
+    )
+    .as_bytes();
 
     for out_path in [&svg_path, &png_path] {
-        let output = Command::new(snaptty_bin())
-            .args([
+        let output = run_ansi_capture(
+            &[
                 "--no-config",
                 "--no-prompt",
                 "--no-title",
@@ -290,13 +346,10 @@ fn cli_renders_seamless_box_and_block_primitives_without_gaps_or_dim_knots() {
                 "2",
                 "-o",
                 out_path.to_str().expect("utf-8 output path"),
-                "--",
-                "sh",
-                "-c",
-                script,
-            ])
-            .output()
-            .expect("run snaptty binary for box primitives");
+            ],
+            script,
+            box_input,
+        );
         assert_eq!(
             output.status.code(),
             Some(0),
@@ -508,19 +561,16 @@ fn cli_outlines_svg_text_into_font_independent_paths_and_ignores_png() {
     let svg_path = temp_dir.path().join("outlined.svg");
     let png_path = temp_dir.path().join("ignored-outline.png");
 
-    let svg_output = Command::new(snaptty_bin())
-        .args([
+    let svg_output = run_ansi_capture(
+        &[
             "--no-config",
             "--outline-text",
             "-o",
             svg_path.to_str().expect("utf-8 svg path"),
-            "--",
-            "sh",
-            "-c",
-            "printf '\\033[36moutlined-hello\\033[0m\\n'",
-        ])
-        .output()
-        .expect("run snaptty with --outline-text for SVG");
+        ],
+        "printf '\\033[36moutlined-hello\\033[0m\\n'",
+        b"\x1b[36moutlined-hello\x1b[0m\n",
+    );
 
     assert_eq!(
         svg_output.status.code(),
@@ -561,16 +611,18 @@ fn cli_outlines_svg_text_into_font_independent_paths_and_ignores_png() {
         "expected visible cyan outlined glyph pixels without fonts, found {cyan_pixels}"
     );
 
+    let ok_args = echo_command_args("ok");
+    let mut png_args = vec![
+        "--no-config",
+        "--outline-text",
+        "-o",
+        png_path.to_str().expect("utf-8 png path"),
+        "--",
+    ];
+    png_args.extend(ok_args.iter().map(String::as_str));
+
     let png_output = Command::new(snaptty_bin())
-        .args([
-            "--no-config",
-            "--outline-text",
-            "-o",
-            png_path.to_str().expect("utf-8 png path"),
-            "--",
-            "echo",
-            "ok",
-        ])
+        .args(&png_args)
         .output()
         .expect("run snaptty with --outline-text for PNG");
     assert_eq!(png_output.status.code(), Some(0));
@@ -586,16 +638,18 @@ fn cli_emits_structured_json_for_png_and_svg_captures() {
     let png_path = temp_dir.path().join("meta.png");
     let svg_path = temp_dir.path().join("meta.svg");
 
+    let json_png_args = echo_command_args("json-png");
+    let mut png_cmd_args = vec![
+        "--no-config",
+        "--json",
+        "-o",
+        png_path.to_str().expect("utf-8 png path"),
+        "--",
+    ];
+    png_cmd_args.extend(json_png_args.iter().map(String::as_str));
+
     let png_run = Command::new(snaptty_bin())
-        .args([
-            "--no-config",
-            "--json",
-            "-o",
-            png_path.to_str().expect("utf-8 png path"),
-            "--",
-            "echo",
-            "json-png",
-        ])
+        .args(&png_cmd_args)
         .output()
         .expect("run snaptty --json for PNG");
     assert_eq!(png_run.status.code(), Some(0));
@@ -615,8 +669,8 @@ fn cli_emits_structured_json_for_png_and_svg_captures() {
     assert_eq!(png_meta["capture"]["exit_code"], 0);
     assert_eq!(png_meta["capture"]["process_exit_code"], 0);
 
-    let svg_run = Command::new(snaptty_bin())
-        .args([
+    let svg_run = run_ansi_capture(
+        &[
             "--no-config",
             "--json",
             "--outline-text",
@@ -624,13 +678,10 @@ fn cli_emits_structured_json_for_png_and_svg_captures() {
             "1",
             "-o",
             svg_path.to_str().expect("utf-8 svg path"),
-            "--",
-            "sh",
-            "-c",
-            "printf '\\033]2;SVG JSON Title\\007line-1\\nline-2\\nline-3\\n'",
-        ])
-        .output()
-        .expect("run snaptty --json for SVG");
+        ],
+        "printf '\\033]2;SVG JSON Title\\007line-1\\nline-2\\nline-3\\n'",
+        b"\x1b]2;SVG JSON Title\x07line-1\nline-2\nline-3\n",
+    );
     assert_eq!(svg_run.status.code(), Some(0));
     let svg_meta: Value = serde_json::from_slice(&svg_run.stdout).expect("valid SVG JSON");
     assert_eq!(svg_meta["output"]["file"]["format"], "svg");
@@ -649,17 +700,18 @@ fn cli_emits_structured_json_for_exit_codes_stdin_and_errors() {
     let ignored_path = temp_dir.path().join("ignored.png");
     let stdin_path = temp_dir.path().join("stdin.png");
 
+    let failing_args = echo_and_exit_command_args("failing", 7);
+    let mut nonzero_cmd_args = vec![
+        "--no-config",
+        "--json",
+        "-o",
+        nonzero_path.to_str().expect("utf-8 nonzero path"),
+        "--",
+    ];
+    nonzero_cmd_args.extend(failing_args.iter().map(String::as_str));
+
     let nonzero_run = Command::new(snaptty_bin())
-        .args([
-            "--no-config",
-            "--json",
-            "-o",
-            nonzero_path.to_str().expect("utf-8 nonzero path"),
-            "--",
-            "sh",
-            "-c",
-            "echo failing; exit 7",
-        ])
+        .args(&nonzero_cmd_args)
         .output()
         .expect("run snaptty --json with failing command");
     assert_eq!(nonzero_run.status.code(), Some(7));
@@ -670,18 +722,18 @@ fn cli_emits_structured_json_for_exit_codes_stdin_and_errors() {
     assert_eq!(nonzero_meta["capture"]["ignored_exit_code"], false);
     assert_eq!(nonzero_meta["capture"]["process_exit_code"], 7);
 
+    let mut ignored_cmd_args = vec![
+        "--no-config",
+        "--json",
+        "--ignore-exit-code",
+        "-o",
+        ignored_path.to_str().expect("utf-8 ignored path"),
+        "--",
+    ];
+    ignored_cmd_args.extend(failing_args.iter().map(String::as_str));
+
     let ignored_run = Command::new(snaptty_bin())
-        .args([
-            "--no-config",
-            "--json",
-            "--ignore-exit-code",
-            "-o",
-            ignored_path.to_str().expect("utf-8 ignored path"),
-            "--",
-            "sh",
-            "-c",
-            "echo failing; exit 7",
-        ])
+        .args(&ignored_cmd_args)
         .output()
         .expect("run snaptty --json with --ignore-exit-code");
     assert_eq!(ignored_run.status.code(), Some(0));
@@ -707,22 +759,21 @@ fn cli_emits_structured_json_for_exit_codes_stdin_and_errors() {
     assert_eq!(stdin_meta["terminal"]["prompt_rows"], 0);
     assert_eq!(stdin_meta["capture"]["process_exit_code"], 0);
 
+    let error_echo_args = echo_command_args("hi");
+    let unused_path = temp_dir.path().join("unused.png");
+    let mut error_cmd_args = vec![
+        "--no-config",
+        "--json",
+        "--theme",
+        "nonexistent-snaptty-theme-xyz",
+        "-o",
+        unused_path.to_str().expect("utf-8 path"),
+        "--",
+    ];
+    error_cmd_args.extend(error_echo_args.iter().map(String::as_str));
+
     let error_run = Command::new(snaptty_bin())
-        .args([
-            "--no-config",
-            "--json",
-            "--theme",
-            "nonexistent-snaptty-theme-xyz",
-            "-o",
-            temp_dir
-                .path()
-                .join("unused.png")
-                .to_str()
-                .expect("utf-8 path"),
-            "--",
-            "echo",
-            "hi",
-        ])
+        .args(&error_cmd_args)
         .output()
         .expect("run snaptty --json with invalid theme");
     assert_ne!(error_run.status.code(), Some(0));

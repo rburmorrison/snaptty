@@ -208,15 +208,18 @@ mod tests {
         use std::ffi::OsStr;
         use std::path::Path;
 
-        let home = Path::new("/home/tester");
+        #[cfg(windows)]
+        let (home, custom_kitty) = (Path::new(r"C:\home\tester"), r"C:\custom\kitty");
+        #[cfg(not(windows))]
+        let (home, custom_kitty) = (Path::new("/home/tester"), "/custom/kitty");
 
         assert_eq!(
             kitty_themes_dir_from(
-                Some(OsStr::new("/custom/kitty")),
+                Some(OsStr::new(custom_kitty)),
                 Some(OsStr::new("/custom/xdg")),
                 Some(home)
             ),
-            Some(PathBuf::from("/custom/kitty/themes"))
+            Some(PathBuf::from(custom_kitty).join("themes"))
         );
 
         #[cfg(unix)]
@@ -231,7 +234,7 @@ mod tests {
 
         assert_eq!(
             kitty_themes_dir_from(None, None, Some(home)),
-            Some(PathBuf::from("/home/tester/.config/kitty/themes"))
+            Some(home.join(".config").join("kitty").join("themes"))
         );
         assert_eq!(kitty_themes_dir_from(None, None, None), None);
     }
@@ -350,17 +353,27 @@ mod tests {
         use std::ffi::OsStr;
         use std::path::Path;
 
-        let home = Path::new("/home/tester");
-        let platform_cache = Path::new("/Users/tester/Library/Caches");
+        #[cfg(windows)]
+        let (home, platform_cache, custom_kitty_cache) = (
+            Path::new(r"C:\home\tester"),
+            Path::new(r"C:\Users\tester\AppData\Local"),
+            r"C:\custom\kitty-cache",
+        );
+        #[cfg(not(windows))]
+        let (home, platform_cache, custom_kitty_cache) = (
+            Path::new("/home/tester"),
+            Path::new("/Users/tester/Library/Caches"),
+            "/custom/kitty-cache",
+        );
 
         assert_eq!(
             kitty_cache_archive_from(
-                Some(OsStr::new("/custom/kitty-cache")),
+                Some(OsStr::new(custom_kitty_cache)),
                 Some(OsStr::new("/custom/xdg-cache")),
                 Some(platform_cache),
                 Some(home)
             ),
-            Some(PathBuf::from("/custom/kitty-cache/kitty-themes.zip"))
+            Some(PathBuf::from(custom_kitty_cache).join("kitty-themes.zip"))
         );
 
         #[cfg(target_os = "macos")]
@@ -392,6 +405,17 @@ mod tests {
                 Some(PathBuf::from("/home/tester/.cache/kitty/kitty-themes.zip"))
             );
         }
+
+        #[cfg(windows)]
+        assert_eq!(
+            kitty_cache_archive_from(
+                Some(OsStr::new(r"relative\cache")),
+                None,
+                Some(platform_cache),
+                Some(home)
+            ),
+            Some(platform_cache.join("kitty").join("kitty-themes.zip"))
+        );
 
         assert_eq!(kitty_cache_archive_from(None, None, None, None), None);
     }
