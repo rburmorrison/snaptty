@@ -23,6 +23,7 @@ repository = "https://github.com/rburmorrison/snaptty"
 keywords = ["cli", "terminal", "screenshot", "pty", "svg"]
 categories = ["command-line-utilities", "multimedia::images"]
 exclude = [
+    "/.github",
     "/.gitignore",
     "/AGENTS.md",
     "/clippy.toml",
