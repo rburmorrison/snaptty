@@ -3,13 +3,14 @@ use std::fmt::Write as _;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use crate::background::{CanvasLayout, CanvasStyle, ResolvedBackdrop, RgbaColor};
-use crate::terminal::{PositionedCell, TerminalDocument, TerminalRow};
+use crate::terminal::{PositionedCell, TerminalDocument};
 use crate::theme::{ColorTheme, RgbColor};
 use crate::window::{
     ControlAlignment, ControlHorizontalAnchor, ShadowSpec, TitleAlignment, TitlebarLayout,
     WindowChrome, WindowControlGlyph, WindowControlShape, WindowFrameLayout, WindowsTabStripSpec,
 };
 
+use super::box_drawing::{BoxDrawingBatch, box_or_block_char};
 use super::color::{ResolvedCellColors, resolve_cell_colors};
 use super::types::{CellMetrics, RasterShadowPlan, RenderedSvg, SvgFontStack};
 
@@ -877,6 +878,8 @@ fn emit_terminal_rows(
     metrics: CellMetrics,
     font_family_attr: &str,
 ) {
+    let mut resolved_rows: Vec<(f64, Vec<(&PositionedCell, ResolvedCellColors)>)> = Vec::new();
+    let mut batch = BoxDrawingBatch::new();
     let mut row_index: usize = 0;
 
     for row in document
@@ -884,17 +887,34 @@ fn emit_terminal_rows(
         .iter()
         .chain(document.output_rows.iter())
     {
-        let row_top_y = usize_to_f64(row_index).mul_add(metrics.cell_height_pixels, viewport_y);
-        emit_single_row(
+        if !row.is_empty() {
+            let row_top_y = usize_to_f64(row_index).mul_add(metrics.cell_height_pixels, viewport_y);
+            let resolved_cells: Vec<(&PositionedCell, ResolvedCellColors)> = row
+                .cells
+                .iter()
+                .map(|cell| (cell, resolve_cell_colors(&cell.style, theme)))
+                .collect();
+
+            emit_row_backgrounds(xml, &resolved_cells, viewport_x, row_top_y, metrics);
+            collect_row_box_primitives(&mut batch, &resolved_cells, viewport_x, row_top_y, metrics);
+            resolved_rows.push((row_top_y, resolved_cells));
+        }
+
+        row_index += 1;
+    }
+
+    batch.emit_svg(xml, metrics);
+
+    for (row_top_y, resolved_cells) in resolved_rows {
+        emit_row_text_runs(
             xml,
-            row,
-            theme,
+            &resolved_cells,
             viewport_x,
             row_top_y,
             metrics,
             font_family_attr,
         );
-        row_index += 1;
+        emit_row_decorations(xml, &resolved_cells, viewport_x, row_top_y, metrics);
     }
 
     if let Some(footer_text) = document.truncation_footer_text() {
@@ -911,35 +931,28 @@ fn emit_terminal_rows(
     }
 }
 
-fn emit_single_row(
-    xml: &mut String,
-    row: &TerminalRow,
-    theme: &ColorTheme,
+fn collect_row_box_primitives(
+    batch: &mut BoxDrawingBatch,
+    cells: &[(&PositionedCell, ResolvedCellColors)],
     viewport_x: f64,
     row_top_y: f64,
     metrics: CellMetrics,
-    font_family_attr: &str,
 ) {
-    if row.is_empty() {
-        return;
+    for (cell, colors) in cells {
+        if let CellGlyphKind::VectorPrimitive(ch) = classify_cell_glyph(cell, *colors) {
+            let cell_x = f64::from(cell.column).mul_add(metrics.cell_width_pixels, viewport_x);
+            let cell_width = f64::from(cell.width_columns.max(1)) * metrics.cell_width_pixels;
+            batch.push_cell(
+                ch,
+                cell_x,
+                row_top_y,
+                cell_width,
+                metrics.cell_height_pixels,
+                metrics,
+                *colors,
+            );
+        }
     }
-
-    let resolved_cells: Vec<(&PositionedCell, ResolvedCellColors)> = row
-        .cells
-        .iter()
-        .map(|cell| (cell, resolve_cell_colors(&cell.style, theme)))
-        .collect();
-
-    emit_row_backgrounds(xml, &resolved_cells, viewport_x, row_top_y, metrics);
-    emit_row_text_runs(
-        xml,
-        &resolved_cells,
-        viewport_x,
-        row_top_y,
-        metrics,
-        font_family_attr,
-    );
-    emit_row_decorations(xml, &resolved_cells, viewport_x, row_top_y, metrics);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1037,12 +1050,15 @@ impl TextRunStyle {
 
 enum CellGlyphKind {
     Skip,
+    VectorPrimitive(char),
     Text,
 }
 
 fn classify_cell_glyph(cell: &PositionedCell, colors: ResolvedCellColors) -> CellGlyphKind {
     if !colors.draw_text || cell.text == " " {
         CellGlyphKind::Skip
+    } else if let Some(ch) = box_or_block_char(&cell.text) {
+        CellGlyphKind::VectorPrimitive(ch)
     } else {
         CellGlyphKind::Text
     }
@@ -1068,7 +1084,7 @@ fn emit_row_text_runs(
 
     for (cell, colors) in cells {
         match classify_cell_glyph(cell, *colors) {
-            CellGlyphKind::Skip => continue,
+            CellGlyphKind::Skip | CellGlyphKind::VectorPrimitive(_) => continue,
             CellGlyphKind::Text => {}
         }
 
@@ -1144,7 +1160,7 @@ fn is_coalesceable_monospace_glyph(text: &str) -> bool {
         return false;
     };
 
-    chars.next().is_none() && (ch.is_ascii_graphic() || ('\u{2500}'..='\u{259F}').contains(&ch))
+    chars.next().is_none() && ch.is_ascii_graphic()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1384,7 +1400,7 @@ fn escape_xml_attr(input: &str) -> String {
     escaped
 }
 
-fn fmt_num(value: f64) -> String {
+pub(super) fn fmt_num(value: f64) -> String {
     let rounded = (value * 1000.0).round() / 1000.0;
     let canonical = if rounded == 0.0 { 0.0 } else { rounded };
     let formatted = format!("{canonical:.3}");
@@ -1657,7 +1673,7 @@ mod tests {
     }
 
     #[test]
-    fn coalesces_box_drawing_and_block_element_runs() {
+    fn emits_vector_primitives_for_box_and_block_cells_while_coalescing_ascii_text() {
         let theme = load_theme("default-dark").expect("bundled dark theme loads");
         let chrome = resolve_window_chrome(WindowTheme::Generic, WindowMode::Dark, &theme.palette)
             .expect("chrome resolves");
@@ -1665,15 +1681,17 @@ mod tests {
         let style = CellStyle::default();
 
         let doc = TerminalDocument {
-            columns: 5,
+            columns: 8,
             prompt_rows: Vec::new(),
             output_rows: vec![TerminalRow {
                 cells: vec![
                     cell(0, 1, "─", style),
-                    cell(1, 1, "─", style),
-                    cell(2, 1, "┬", style),
-                    cell(3, 1, "─", style),
-                    cell(4, 1, "█", style),
+                    cell(1, 1, "┬", style),
+                    cell(2, 1, "─", style),
+                    cell(3, 1, "█", style),
+                    cell(4, 1, " ", style),
+                    cell(5, 1, "o", style),
+                    cell(6, 1, "k", style),
                 ],
             }],
             truncated_row_count: 0,
@@ -1690,12 +1708,29 @@ mod tests {
         );
 
         assert!(
-            rendered
-                .xml
-                .contains("<tspan x=\"16\" fill=\"#dddddd\">──┬─█</tspan>"),
-            "expected box-drawing glyphs coalesced into one tspan, got:\n{}",
+            rendered.xml.contains("<path d=\"M"),
+            "expected vector path primitives, got:\n{}",
             rendered.xml
         );
+        assert!(
+            rendered.xml.contains("shape-rendering=\"crispEdges\""),
+            "expected crispEdges block primitive, got:\n{}",
+            rendered.xml
+        );
+        assert!(
+            rendered
+                .xml
+                .contains("<tspan x=\"58\" fill=\"#dddddd\">ok</tspan>"),
+            "expected adjacent ASCII text coalesced cleanly, got:\n{}",
+            rendered.xml
+        );
+        for ch in ['─', '┬', '█'] {
+            assert!(
+                !rendered.xml.contains(ch),
+                "unexpected raw glyph `{ch}` in SVG:\n{}",
+                rendered.xml
+            );
+        }
     }
 
     #[test]

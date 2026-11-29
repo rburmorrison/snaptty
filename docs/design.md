@@ -283,8 +283,8 @@ In keeping with the repository's core architectural guideline—**pure logic ove
    - **SVG Builder (Pure Core)**:
      - Single source of truth for both `.svg` and `.png` outputs.
      - Emits outer canvas (`background`, `padding`), tightly bounded `sRGB` window drop shadow filter, window chrome, titlebar, terminal viewport, cell backgrounds, text runs, and optional truncation footer.
-     - **Run coalescing**: merges adjacent single-width cells (ASCII and box-drawing/block glyphs) with identical style attributes into single `<tspan>` elements to keep SVG compact and fast to parse.
-     - **Box-drawing & block primitives**: renders Unicode box-drawing and block characters (`U+2500`–`U+259F`) as crisp `<rect>`/`<path>` primitives aligned directly to the cell grid to avoid subpixel font gaps.
+     - **Run coalescing**: merges adjacent single-width ASCII text cells with identical style attributes into single `<tspan>` elements to keep SVG compact and fast to parse.
+     - **Box-drawing & block primitives**: renders all Unicode box-drawing and block characters (`U+2500`–`U+259F`) as cell-grid-aligned SVG `<path>` primitives batched cross-row by rendering mode, color, and opacity to prevent subpixel font gaps and translucent overlap seams.
      - **Standalone SVG text**: emits `<text>` elements by default so `.svg` files remain small and text-selectable.
    - **PNG Rasterizer (Edge)**:
      - Validates `--font` fail-fast without scanning system fonts on SVG-only runs or captures fully covered by the bundled JetBrains Mono and Symbols Nerd Font Mono faces, loading system fallback fonts lazily only when needed.
@@ -339,7 +339,7 @@ Track implementation progress by updating these checklists as milestones are com
 ### Milestone 3 — Platform Window Themes & Visual Polish
 - [x] `macos`, `windows` (Windows Terminal), and `linux` (GNOME/Adwaita) window themes, each with light and dark variants.
 - [x] Curated pack of popular bundled Kitty themes (e.g., Catppuccin, Tokyo Night, Dracula, Gruvbox, Nord, Solarized, One Dark/Light) (`~/.config/kitty/themes` and `kitty-themes.zip` cache discovery + license/parser-verified bundled Kitty themes archive implemented).
-- [ ] Vector primitives for Unicode box-drawing and block characters (`U+2500`–`U+259F`).
+- [x] Vector primitives for Unicode box-drawing and block characters (`U+2500`–`U+259F`).
 - [x] `--background` solid colors and gradients, `--padding`, `--no-shadow`.
 - [x] `--list-themes` and `--list-window-themes` discovery commands.
 

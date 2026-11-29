@@ -1,5 +1,6 @@
 //! Pure SVG builder, bundled font loading, and `resvg` PNG rasterization.
 
+mod box_drawing;
 mod color;
 mod fonts;
 mod raster;
