@@ -1,4 +1,5 @@
-use std::process::Command;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use snaptty::cli::{CommandInvocation, ShellProgram, TimeoutSetting};
@@ -427,4 +428,113 @@ fn cli_binary_rejects_multiple_tokens_with_shell_flag() {
         "unexpected stderr: {:?}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn cli_binary_times_out_when_piped_stdin_stalls() {
+    let temp_dir = tempfile::tempdir().expect("create temp dir");
+    let out_path = temp_dir.path().join("stalled.png");
+    let started = Instant::now();
+
+    let mut child = Command::new(snaptty_bin())
+        .args([
+            "--no-config",
+            "-o",
+            out_path.to_str().expect("utf-8 path"),
+            "--timeout",
+            "200ms",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn snaptty with open stdin pipe");
+
+    // Hold stdin open until after snaptty exits on timeout.
+    let held_stdin = child.stdin.take();
+    let output = child.wait_with_output().expect("wait for snaptty timeout");
+    drop(held_stdin);
+
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "stdin timeout took too long: {:?}",
+        started.elapsed()
+    );
+    assert_ne!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("timed out"),
+        "expected timeout error on stderr, got {:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!out_path.exists());
+}
+
+#[test]
+fn cli_binary_rejects_command_only_flags_in_piped_stdin_mode() {
+    let temp_dir = tempfile::tempdir().expect("create temp dir");
+    let out_path = temp_dir.path().join("rejected.png");
+
+    for flag in ["--prompt", "--shell", "--ignore-exit-code"] {
+        let mut child = Command::new(snaptty_bin())
+            .args([
+                "--no-config",
+                "-o",
+                out_path.to_str().expect("utf-8 path"),
+                flag,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn snaptty with rejected stdin flag");
+
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(b"hello\n");
+        }
+
+        let output = child.wait_with_output().expect("wait for snaptty");
+        assert_ne!(
+            output.status.code(),
+            Some(0),
+            "expected {flag} to fail in stdin mode"
+        );
+        assert_eq!(output.stdout, b"");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("cannot be used when reading piped input from stdin"),
+            "unexpected stderr for {flag}: {stderr:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_binary_rejects_missing_command_when_stdin_is_a_terminal() {
+    let temp_dir = tempfile::tempdir().expect("create temp dir");
+    let out_path = temp_dir.path().join("tty.png");
+
+    let config = RunnerConfig {
+        command: CommandInvocation::Direct {
+            program: String::from(snaptty_bin()),
+            arguments: vec![
+                String::from("--no-config"),
+                String::from("-o"),
+                out_path.to_str().expect("utf-8 path").to_owned(),
+            ],
+        },
+        dimensions: default_dimensions(),
+        timeout: TimeoutSetting::Limited(Duration::from_secs(5)),
+        max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+        terminal_colors: None,
+    };
+
+    let capture = execute(&config).expect("run snaptty inside PTY");
+    assert!(!capture.exit_status.is_success());
+    let output_text = String::from_utf8_lossy(&capture.bytes);
+    assert!(
+        output_text.contains("A target command or piped stdin input is required"),
+        "expected missing command/stdin error on TTY, got {output_text:?}"
+    );
+    assert!(!out_path.exists());
 }

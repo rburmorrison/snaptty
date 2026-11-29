@@ -2,7 +2,7 @@ use std::ffi::OsString;
 
 use super::query::TerminalQueryColors;
 use crate::cli::{CommandInvocation, TimeoutSetting};
-use crate::config::{ResolvedConfig, SizingConfig};
+use crate::config::SizingConfig;
 
 /// Default upper bound on captured PTY bytes (`16 MiB`) to prevent runaway output from exhausting memory.
 pub const DEFAULT_MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
@@ -86,23 +86,27 @@ pub struct RunnerConfig {
 }
 
 impl RunnerConfig {
+    /// Creates a [`RunnerConfig`] for executing `command` with the default `16 MiB` capture limit.
+    #[must_use]
+    pub const fn new(
+        command: CommandInvocation,
+        dimensions: PtyDimensions,
+        timeout: TimeoutSetting,
+    ) -> Self {
+        Self {
+            command,
+            dimensions,
+            timeout,
+            max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
+            terminal_colors: None,
+        }
+    }
+
     /// Attaches theme colors so OSC 10/11 terminal queries receive matching RGB responses.
     #[must_use]
     pub const fn with_terminal_colors(mut self, colors: TerminalQueryColors) -> Self {
         self.terminal_colors = Some(colors);
         self
-    }
-}
-
-impl From<&ResolvedConfig> for RunnerConfig {
-    fn from(resolved: &ResolvedConfig) -> Self {
-        Self {
-            command: resolved.execution.command.clone(),
-            dimensions: PtyDimensions::from(&resolved.sizing),
-            timeout: resolved.execution.timeout,
-            max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
-            terminal_colors: None,
-        }
     }
 }
 

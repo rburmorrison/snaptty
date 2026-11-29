@@ -9,7 +9,7 @@ use super::types::{BackgroundSpec, OutputFormat, TimeoutSetting, WindowMode, Win
 #[command(
     name = "snaptty",
     version,
-    about = "Create styled screenshots from CLI commands"
+    about = "Create styled screenshots from CLI commands or piped stdin"
 )]
 pub(super) struct RawArgs {
     #[command(flatten)]
@@ -33,7 +33,7 @@ pub(super) struct RawArgs {
     #[command(flatten)]
     pub(super) config_discovery: ConfigDiscoveryArgs,
 
-    /// Command and arguments to execute (preceding `--` is optional unless the command starts with `-`)
+    /// Command and arguments to execute (omit to read piped stdin; `--` is optional unless the command starts with `-`)
     #[arg(trailing_var_arg = true, num_args = 0.., value_name = "COMMAND")]
     pub(super) target_command: Vec<String>,
 }
@@ -65,7 +65,7 @@ pub(super) struct ExecutionArgs {
     #[arg(long, value_name = "SHELL", num_args = 0..=1, require_equals = true)]
     pub(super) shell: Option<Option<PathBuf>>,
 
-    /// Maximum execution time before terminating the child process (`0` disables)
+    /// Maximum execution or stdin read time before aborting (`0` disables)
     #[arg(long, value_name = "DURATION")]
     pub(super) timeout: Option<TimeoutSetting>,
 

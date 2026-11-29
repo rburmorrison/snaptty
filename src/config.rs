@@ -17,7 +17,8 @@ pub use types::{
 };
 
 use crate::cli::{
-    BackgroundSpec, CaptureOptions, DimensionConstraint, PromptOverride, TitleOverride,
+    BackgroundSpec, CaptureOptions, CaptureSource, DimensionConstraint, PromptOverride,
+    TitleOverride,
 };
 
 /// Commented `config.toml` template written on first run showing every supported default.
@@ -53,7 +54,7 @@ fn ensure_non_empty_setting(value: Option<&str>, key_name: &str) -> anyhow::Resu
 #[must_use]
 pub fn resolve_config(options: CaptureOptions, file: FileConfig) -> ResolvedConfig {
     let execution = ExecutionConfig {
-        command: options.command,
+        source: options.source,
         timeout: options.timeout.or(file.timeout).unwrap_or(DEFAULT_TIMEOUT),
         ignore_exit_code: options
             .ignore_exit_code
@@ -66,7 +67,10 @@ pub fn resolve_config(options: CaptureOptions, file: FileConfig) -> ResolvedConf
         columns: resolve_dimension(options.columns, file.max_columns, DEFAULT_MAX_COLUMNS),
     };
 
-    let prompt = resolve_prompt(options.prompt, file.show_prompt, file.prompt);
+    let prompt = match execution.source {
+        CaptureSource::Stdin => PromptDisplay::Hidden,
+        CaptureSource::Command(_) => resolve_prompt(options.prompt, file.show_prompt, file.prompt),
+    };
     let title = resolve_title(options.title, file.show_title);
 
     let styling = StylingConfig {
@@ -185,8 +189,9 @@ mod tests {
 
     use super::*;
     use crate::cli::{
-        Action, CommandInvocation, ConfigSource, FileOutput, OutputFormat, OutputTargets,
-        TimeoutSetting, WindowMode, WindowTheme, try_parse_from,
+        Action, CaptureSource, CommandInvocation, ConfigSource, FileOutput, OutputFormat,
+        OutputTargets, StdinKind, TimeoutSetting, WindowMode, WindowTheme, try_parse_from,
+        try_parse_from_with_stdin,
     };
 
     fn minimal_cli_options() -> CaptureOptions {
@@ -217,10 +222,10 @@ mod tests {
         assert_eq!(
             resolved.execution,
             ExecutionConfig {
-                command: CommandInvocation::Direct {
+                source: CaptureSource::Command(CommandInvocation::Direct {
                     program: String::from("ls"),
                     arguments: Vec::new(),
-                },
+                }),
                 timeout: TimeoutSetting::Limited(Duration::from_secs(30)),
                 ignore_exit_code: false,
             }
@@ -515,6 +520,58 @@ mod tests {
         assert_eq!(
             resolve_config(minimal_cli_options(), parsed),
             resolve_config(minimal_cli_options(), FileConfig::default())
+        );
+    }
+
+    #[test]
+    fn stdin_mode_hides_prompt_and_preserves_timeout_and_title_precedence() {
+        let stdin_cli = |arguments: &[&str]| {
+            let mut full_args = vec!["snaptty"];
+            full_args.extend_from_slice(arguments);
+            match try_parse_from_with_stdin(full_args, StdinKind::Piped).expect("stdin cli parse") {
+                Action::Capture(options) => *options,
+                Action::ListThemes | Action::ListWindowThemes => panic!("expected Capture"),
+            }
+        };
+
+        let file = parse_config_toml(indoc! {r#"
+            prompt = "❯ "
+            show_prompt = true
+            show_title = true
+            timeout = "12s"
+            ignore_exit_code = true
+        "#})
+        .expect("valid file config");
+
+        let default_title = resolve_config(stdin_cli(&["-o", "out.png"]), file.clone());
+        assert_eq!(default_title.execution.source, CaptureSource::Stdin);
+        assert_eq!(default_title.prompt, PromptDisplay::Hidden);
+        assert_eq!(default_title.title, TitleDisplay::Auto);
+        assert_eq!(
+            default_title.execution.timeout,
+            TimeoutSetting::Limited(Duration::from_secs(12))
+        );
+
+        let cli_overrides = resolve_config(
+            stdin_cli(&["-o", "out.png", "--timeout", "0", "--title=Piped Output"]),
+            file,
+        );
+        assert_eq!(cli_overrides.prompt, PromptDisplay::Hidden);
+        assert_eq!(
+            cli_overrides.title,
+            TitleDisplay::Explicit(String::from("Piped Output"))
+        );
+        assert_eq!(cli_overrides.execution.timeout, TimeoutSetting::Disabled);
+
+        let hidden_title = resolve_config(
+            stdin_cli(&["-o", "out.png", "--no-title"]),
+            FileConfig::default(),
+        );
+        assert_eq!(hidden_title.prompt, PromptDisplay::Hidden);
+        assert_eq!(hidden_title.title, TitleDisplay::Hidden);
+        assert_eq!(
+            hidden_title.execution.timeout,
+            TimeoutSetting::Limited(Duration::from_secs(30))
         );
     }
 }

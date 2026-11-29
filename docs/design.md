@@ -54,6 +54,7 @@ Each window theme ships with both a **light** and **dark** variant:
 snaptty --output example.png -- bat Cargo.toml
 snaptty --clipboard -- git status
 snaptty -o build.svg -c -- cargo test
+git status -s | snaptty -o status.png
 ```
 
 ### Output Target Rules
@@ -67,10 +68,15 @@ snaptty -o build.svg -c -- cargo test
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `-- <COMMAND...>` | *(required)* | Command and arguments executed directly via `argv` (no intermediate shell interpolation). `--` is optional when the command does not start with `-`, though recommended for clarity. |
+| `-- <COMMAND...>` | *(required unless stdin is piped)* | Command and arguments executed directly via `argv` (no intermediate shell interpolation). `--` is optional when the command does not start with `-`, though recommended for clarity. Omit when piping pre-captured output via `stdin`. |
 | `--shell[=<SHELL>]` | off | Execute a single command string through a system shell (`$SHELL -c` / `sh -c` on Unix; `pwsh`/`cmd` on Windows) instead of direct `argv` execution. Use `--shell=<SHELL>` to specify a shell executable. |
-| `--timeout <DURATION>` | `30s` | Maximum execution time before terminating the child process (`0` disables the timeout). |
+| `--timeout <DURATION>` | `30s` | Maximum execution or stdin read time before aborting (`0` disables the timeout). |
 | `--ignore-exit-code` / `--no-ignore-exit-code` | off | Exit `0` even if the executed command exits with a non-zero status (or explicitly propagate it to override `config.toml`). |
+
+**Stdin pipe mode (`cmd | snaptty`)**: When no target command is given and `stdin` is piped or redirected (not a TTY), `snaptty` reads pre-captured terminal output directly from `stdin` instead of spawning a PTY:
+- **Prompt & title**: The synthetic prompt line is hidden automatically (passing CLI `--prompt` is rejected; `--no-prompt` is accepted as a no-op). Window titles follow `--title=<TEXT>` → OSC 0/2 → omitted (preserving window chrome).
+- **Line endings & sizing**: Bare `\n` newlines are normalized to `\r\n` (emulating PTY `ONLCR` so piped output does not staircase while preserving `\r` progress overwrites), and empty stdin renders an empty terminal (`1` blank row under `--max-rows`, or `N` under `--rows`).
+- **Limits & flags**: Reading `stdin` enforces `--timeout` (default `30s`) and the `16 MiB` capture cap; CLI `--shell`, `--ignore-exit-code`, and `--no-ignore-exit-code` are rejected when no command is given (`config.toml`'s `ignore_exit_code` is ignored). If no command is provided and `stdin` is a TTY, `snaptty` exits with a CLI argument error.
 
 **Exit code behavior**: When the executed command exits with a non-zero code (e.g., a failing test or compiler error), `snaptty` **still renders and writes/copies the screenshot**, then exits with the command's exit code (unless `--ignore-exit-code` is passed). If `snaptty` itself fails (invalid arguments, spawn failure, render/I/O error), it exits with a `snaptty` error status and prints the reason to `stderr`.
 
@@ -239,15 +245,16 @@ In keeping with the repository's core architectural guideline—**pure logic ove
    - Loads/bootstraps `config.toml` via `serde` + `toml`.
    - Merges defaults, config, and CLI overrides into a validated `ResolvedConfig`.
 
-2. **`runner` (PTY Execution Edge)**:
+2. **`runner` (PTY Execution & Stdin Capture Edge)**:
    - Uses `portable-pty` for cross-platform PTY allocation (Unix PTYs + Windows ConPTY).
    - Configures environment variables (`TERM=xterm-256color`, `COLORTERM=truecolor`, `PAGER=cat`, `GIT_PAGER=cat`, `GIT_TERMINAL_PROMPT=0`) so CLI tools emit rich ANSI color and formatting without launching interactive pagers.
    - Initializes the PTY to the resolved column width (`columns` or `max_columns`) and resolved row height (`rows` or `max_rows`), while streaming all output bytes cleanly.
    - Disables PTY echo and sends EOF on Unix so interactive stdin prompts do not block, while answering non-blocking terminal capability/color queries (OSC 10/11 from the active theme, DA1/DA2, DSR/CPR) so auto-theming CLIs like `bat` do not stall waiting on `/dev/tty`. Enforces `--timeout` by terminating the child process group/tree when exceeded.
+   - Also provides bounded, timeout-enforced `stdin` capture (`16 MiB` cap) when `snaptty` is invoked in stdin pipe mode.
    - Enforces a safety byte cap (`16 MiB`) and captures the raw byte stream and exit status into an ordinary `RawCapture` struct.
 
 3. **`terminal` (Pure Core)**:
-   - Feeds `RawCapture.bytes` into an in-memory VT100/ANSI terminal parser (e.g., `vt100` or `alacritty_terminal`/`vte`).
+   - Feeds `RawCapture.bytes` (or `ONLCR`-normalized piped `stdin` bytes) into an in-memory VT100/ANSI terminal parser (`avt`).
    - Preserves foreground/background colors (default, 16-color indexed, 256-color indexed, 24-bit truecolor), text attributes (bold, dim, italic, underline, strikethrough, inverse), wide characters (CJK / double-width cells), and OSC 0/2 title sequences.
    - Applies sizing rules:
      - Computes occupied bounds (last non-empty row, widest non-empty column).
@@ -345,7 +352,7 @@ Track implementation progress by updating these checklists as milestones are com
 
 ### Milestone 4 — Future Enhancements (Post-v1)
 - [ ] Optional SVG text outlining (`--outline-text`) for 100% font-independent standalone SVGs.
-- [ ] Stdin pipe mode (`cmd | snaptty`) for pre-captured ANSI output.
+- [x] Stdin pipe mode (`cmd | snaptty`) for pre-captured ANSI output.
 - [ ] Structured metadata output (e.g., `--json` for agent workflows reporting dimensions, exit code, truncation, output path).
 - [ ] Shell completion generation (`bash`, `zsh`, `fish`, `powershell`).
 

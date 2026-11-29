@@ -5,6 +5,7 @@ mod types;
 
 use std::ffi::OsString;
 use std::fmt;
+use std::io::{self, IsTerminal as _};
 use std::num::NonZeroU16;
 
 use clap::error::ErrorKind;
@@ -12,21 +13,27 @@ use clap::{CommandFactory as _, Parser as _};
 
 use args::{ConfigDiscoveryArgs, ExecutionArgs, OutputArgs, PromptArgs, RawArgs, TitleArgs};
 pub use types::{
-    Action, BackgroundSpec, CaptureOptions, CommandInvocation, ConfigSource, DimensionConstraint,
-    FileOutput, OutputFormat, OutputTargets, PromptOverride, ShellProgram, TimeoutSetting,
-    TitleOverride, WindowMode, WindowTheme, infer_output_format,
+    Action, BackgroundSpec, CaptureOptions, CaptureSource, CommandInvocation, ConfigSource,
+    DimensionConstraint, FileOutput, OutputFormat, OutputTargets, PromptOverride, ShellProgram,
+    StdinKind, TimeoutSetting, TitleOverride, WindowMode, WindowTheme, infer_output_format,
 };
 
 /// Parses process command-line arguments into a validated [`Action`], exiting on failure.
 #[must_use]
 pub fn parse() -> Action {
-    match try_parse_from(std::env::args_os()) {
+    let stdin_kind = if io::stdin().is_terminal() {
+        StdinKind::Terminal
+    } else {
+        StdinKind::Piped
+    };
+
+    match try_parse_from_with_stdin(std::env::args_os(), stdin_kind) {
         Ok(action) => action,
         Err(error) => error.exit(),
     }
 }
 
-/// Parses an explicit argument iterator into a validated [`Action`].
+/// Parses an explicit argument iterator into a validated [`Action`], assuming terminal `stdin`.
 ///
 /// # Errors
 ///
@@ -36,16 +43,33 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    try_parse_from_with_stdin(arguments, StdinKind::Terminal)
+}
+
+/// Parses an explicit argument iterator into a validated [`Action`] using `stdin_kind` to
+/// decide whether omitting the target command enters stdin pipe mode.
+///
+/// # Errors
+///
+/// Returns a [`clap::Error`] if argument syntax, flag constraints, or semantic validation fail.
+pub fn try_parse_from_with_stdin<I, T>(
+    arguments: I,
+    stdin_kind: StdinKind,
+) -> Result<Action, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
     let raw = RawArgs::try_parse_from(arguments)?;
 
-    validate(raw)
+    validate(raw, stdin_kind)
 }
 
 fn cli_error(kind: ErrorKind, message: impl fmt::Display) -> clap::Error {
     RawArgs::command().error(kind, message)
 }
 
-fn validate(raw: RawArgs) -> Result<Action, clap::Error> {
+fn validate(raw: RawArgs, stdin_kind: StdinKind) -> Result<Action, clap::Error> {
     if raw.config_discovery.list_themes {
         return Ok(Action::ListThemes);
     }
@@ -60,14 +84,14 @@ fn validate(raw: RawArgs) -> Result<Action, clap::Error> {
         raw.execution.ignore_exit_code,
         raw.execution.no_ignore_exit_code,
     );
-    let command = resolve_command(raw.execution, raw.target_command)?;
+    let source = resolve_source(raw.execution, &raw.prompt, raw.target_command, stdin_kind)?;
 
     ensure_non_empty(raw.styling.theme.as_deref(), "--theme")?;
     ensure_non_empty(raw.styling.font.as_deref(), "--font")?;
 
     Ok(Action::Capture(Box::new(CaptureOptions {
         output,
-        command,
+        source,
         timeout,
         ignore_exit_code,
         rows: resolve_dimension(raw.sizing.rows, raw.sizing.max_rows),
@@ -131,13 +155,15 @@ fn resolve_output_targets(args: OutputArgs) -> Result<OutputTargets, clap::Error
     })
 }
 
-fn resolve_command(
+fn resolve_source(
     execution: ExecutionArgs,
+    prompt: &PromptArgs,
     target_command: Vec<String>,
-) -> Result<CommandInvocation, clap::Error> {
-    let shell_flag = execution.shell;
+    stdin_kind: StdinKind,
+) -> Result<CaptureSource, clap::Error> {
+    let shell_flag = &execution.shell;
 
-    if let Some(Some(shell_path)) = &shell_flag
+    if let Some(Some(shell_path)) = shell_flag
         && shell_path.as_os_str().is_empty()
     {
         return Err(cli_error(
@@ -147,13 +173,19 @@ fn resolve_command(
     }
 
     if target_command.is_empty() {
-        return Err(cli_error(
-            ErrorKind::MissingRequiredArgument,
-            "A target command is required (e.g. `snaptty -o out.png -- ls`)",
-        ));
+        return match stdin_kind {
+            StdinKind::Terminal => Err(cli_error(
+                ErrorKind::MissingRequiredArgument,
+                "A target command or piped stdin input is required (e.g. `snaptty -o out.png -- ls` or `ls | snaptty -o out.png`)",
+            )),
+            StdinKind::Piped => {
+                validate_stdin_flags(&execution, prompt)?;
+                Ok(CaptureSource::Stdin)
+            }
+        };
     }
 
-    if let Some(shell_override) = shell_flag {
+    if let Some(shell_override) = execution.shell {
         if target_command.len() > 1 {
             return Err(cli_error(
                 ErrorKind::TooManyValues,
@@ -171,7 +203,10 @@ fn resolve_command(
 
         let shell = shell_override.map_or(ShellProgram::Default, ShellProgram::Custom);
 
-        return Ok(CommandInvocation::Shell { shell, command });
+        return Ok(CaptureSource::Command(CommandInvocation::Shell {
+            shell,
+            command,
+        }));
     }
 
     let mut tokens = target_command.into_iter();
@@ -183,10 +218,32 @@ fn resolve_command(
         ));
     }
 
-    Ok(CommandInvocation::Direct {
+    Ok(CaptureSource::Command(CommandInvocation::Direct {
         program,
         arguments: tokens.collect(),
-    })
+    }))
+}
+
+fn validate_stdin_flags(execution: &ExecutionArgs, prompt: &PromptArgs) -> Result<(), clap::Error> {
+    let rejected_flag = [
+        (execution.shell.is_some(), "--shell"),
+        (execution.ignore_exit_code, "--ignore-exit-code"),
+        (execution.no_ignore_exit_code, "--no-ignore-exit-code"),
+        (prompt.prompt.is_some(), "--prompt"),
+    ]
+    .into_iter()
+    .find_map(|(is_present, flag)| is_present.then_some(flag));
+
+    if let Some(flag) = rejected_flag {
+        return Err(cli_error(
+            ErrorKind::ArgumentConflict,
+            format!(
+                "Option {flag} cannot be used when reading piped input from stdin without a target command"
+            ),
+        ));
+    }
+
+    Ok(())
 }
 
 fn resolve_prompt(args: PromptArgs) -> Option<PromptOverride> {
@@ -261,11 +318,12 @@ mod tests {
 
     use super::*;
 
-    fn parse_capture(arguments: &[&str]) -> CaptureOptions {
+    fn parse_capture_with_stdin(arguments: &[&str], stdin_kind: StdinKind) -> CaptureOptions {
         let mut command_line = vec!["snaptty"];
         command_line.extend_from_slice(arguments);
 
-        let action = try_parse_from(command_line).expect("expected CLI arguments to parse");
+        let action = try_parse_from_with_stdin(command_line, stdin_kind)
+            .expect("expected CLI arguments to parse");
         match action {
             Action::Capture(options) => *options,
             Action::ListThemes | Action::ListWindowThemes => {
@@ -274,11 +332,20 @@ mod tests {
         }
     }
 
-    fn parse_err(arguments: &[&str]) -> clap::Error {
+    fn parse_capture(arguments: &[&str]) -> CaptureOptions {
+        parse_capture_with_stdin(arguments, StdinKind::Terminal)
+    }
+
+    fn parse_err_with_stdin(arguments: &[&str], stdin_kind: StdinKind) -> clap::Error {
         let mut command_line = vec!["snaptty"];
         command_line.extend_from_slice(arguments);
 
-        try_parse_from(command_line).expect_err("expected CLI arguments to fail")
+        try_parse_from_with_stdin(command_line, stdin_kind)
+            .expect_err("expected CLI arguments to fail")
+    }
+
+    fn parse_err(arguments: &[&str]) -> clap::Error {
+        parse_err_with_stdin(arguments, StdinKind::Terminal)
     }
 
     #[test]
@@ -301,11 +368,11 @@ mod tests {
             }
         );
         assert_eq!(
-            options.command,
-            CommandInvocation::Direct {
+            options.source,
+            CaptureSource::Command(CommandInvocation::Direct {
                 program: String::from("ls"),
                 arguments: Vec::new(),
-            }
+            })
         );
         assert_eq!(options.timeout, None);
         assert_eq!(options.ignore_exit_code, None);
@@ -377,31 +444,31 @@ mod tests {
     fn trailing_command_handles_with_and_without_double_dash() {
         let with_separator = parse_capture(&["-o", "a.png", "--", "ls", "-la"]);
         let without_separator = parse_capture(&["-o", "a.png", "ls", "-la"]);
-        assert_eq!(with_separator.command, without_separator.command);
+        assert_eq!(with_separator.source, without_separator.source);
         assert_eq!(
-            without_separator.command,
-            CommandInvocation::Direct {
+            without_separator.source,
+            CaptureSource::Command(CommandInvocation::Direct {
                 program: String::from("ls"),
                 arguments: vec![String::from("-la")],
-            }
+            })
         );
 
         let colliding_flag = parse_capture(&["-o", "a.png", "ls", "--output", "foo"]);
         assert_eq!(
-            colliding_flag.command,
-            CommandInvocation::Direct {
+            colliding_flag.source,
+            CaptureSource::Command(CommandInvocation::Direct {
                 program: String::from("ls"),
                 arguments: vec![String::from("--output"), String::from("foo")],
-            }
+            })
         );
 
         let leading_hyphen_with_separator = parse_capture(&["-o", "a.png", "--", "-echo"]);
         assert_eq!(
-            leading_hyphen_with_separator.command,
-            CommandInvocation::Direct {
+            leading_hyphen_with_separator.source,
+            CaptureSource::Command(CommandInvocation::Direct {
                 program: String::from("-echo"),
                 arguments: Vec::new(),
-            }
+            })
         );
 
         let unknown_snaptty_flag = parse_err(&["-o", "a.png", "--unknown", "ls"]);
@@ -418,29 +485,29 @@ mod tests {
     fn shell_flag_supports_default_and_equals_override() {
         let default_shell = parse_capture(&["-o", "a.png", "--shell", "--", "echo hi | cat"]);
         assert_eq!(
-            default_shell.command,
-            CommandInvocation::Shell {
+            default_shell.source,
+            CaptureSource::Command(CommandInvocation::Shell {
                 shell: ShellProgram::Default,
                 command: String::from("echo hi | cat"),
-            }
+            })
         );
 
         let shell_without_separator = parse_capture(&["-o", "a.png", "--shell", "ls"]);
         assert_eq!(
-            shell_without_separator.command,
-            CommandInvocation::Shell {
+            shell_without_separator.source,
+            CaptureSource::Command(CommandInvocation::Shell {
                 shell: ShellProgram::Default,
                 command: String::from("ls"),
-            }
+            })
         );
 
         let custom_shell = parse_capture(&["-o", "a.png", "--shell=/bin/zsh", "--", "echo hi"]);
         assert_eq!(
-            custom_shell.command,
-            CommandInvocation::Shell {
+            custom_shell.source,
+            CaptureSource::Command(CommandInvocation::Shell {
                 shell: ShellProgram::Custom(PathBuf::from("/bin/zsh")),
                 command: String::from("echo hi"),
-            }
+            })
         );
 
         let multiple_tokens_without_separator = parse_err(&["-o", "a.png", "--shell", "ls", "-la"]);
@@ -564,11 +631,11 @@ mod tests {
             Some(TitleOverride::Auto)
         );
         assert_eq!(
-            default_prompt_and_auto_title.command,
-            CommandInvocation::Direct {
+            default_prompt_and_auto_title.source,
+            CaptureSource::Command(CommandInvocation::Direct {
                 program: String::from("ls"),
                 arguments: vec![String::from("-la")],
-            }
+            })
         );
 
         let hidden = parse_capture(&["-o", "a.png", "--no-prompt", "--no-title", "--", "ls"]);
@@ -858,6 +925,88 @@ mod tests {
         assert_eq!(
             parse_err(&["--list-themes", "-o", "a.png"]).kind(),
             ErrorKind::ArgumentConflict
+        );
+    }
+
+    #[test]
+    fn stdin_pipe_mode_auto_detects_piped_input_and_rejects_command_only_flags() {
+        let basic = parse_capture_with_stdin(&["-o", "piped.png"], StdinKind::Piped);
+        assert_eq!(basic.source, CaptureSource::Stdin);
+
+        let configured = parse_capture_with_stdin(
+            &[
+                "-o",
+                "piped.png",
+                "--no-prompt",
+                "--timeout",
+                "5s",
+                "--title=Logs",
+                "--rows",
+                "10",
+                "--columns",
+                "80",
+            ],
+            StdinKind::Piped,
+        );
+        assert_eq!(configured.source, CaptureSource::Stdin);
+        assert_eq!(configured.prompt, Some(PromptOverride::Hidden));
+        assert_eq!(
+            configured.timeout,
+            Some(TimeoutSetting::Limited(Duration::from_secs(5)))
+        );
+        assert_eq!(
+            configured.title,
+            Some(TitleOverride::Explicit(String::from("Logs")))
+        );
+
+        let command_with_piped_stdin = parse_capture_with_stdin(
+            &[
+                "-o",
+                "cmd.png",
+                "--prompt=> ",
+                "--shell",
+                "--ignore-exit-code",
+                "--",
+                "echo hi",
+            ],
+            StdinKind::Piped,
+        );
+        assert_eq!(
+            command_with_piped_stdin.source,
+            CaptureSource::Command(CommandInvocation::Shell {
+                shell: ShellProgram::Default,
+                command: String::from("echo hi"),
+            })
+        );
+
+        for rejected in [
+            vec!["-o", "a.png", "--shell"],
+            vec!["-o", "a.png", "--shell=/bin/sh"],
+            vec!["-o", "a.png", "--prompt"],
+            vec!["-o", "a.png", "--prompt=> "],
+            vec!["-o", "a.png", "--ignore-exit-code"],
+            vec!["-o", "a.png", "--no-ignore-exit-code"],
+        ] {
+            let error = parse_err_with_stdin(&rejected, StdinKind::Piped);
+            assert_eq!(
+                error.kind(),
+                ErrorKind::ArgumentConflict,
+                "expected conflict for {rejected:?}, got {error}"
+            );
+        }
+
+        let terminal_missing = parse_err_with_stdin(&["-o", "a.png"], StdinKind::Terminal);
+        assert_eq!(terminal_missing.kind(), ErrorKind::MissingRequiredArgument);
+
+        assert_eq!(
+            try_parse_from_with_stdin(["snaptty", "--list-themes"], StdinKind::Piped)
+                .expect("list themes"),
+            Action::ListThemes
+        );
+        assert_eq!(
+            try_parse_from_with_stdin(["snaptty", "--list-window-themes"], StdinKind::Piped)
+                .expect("list window themes"),
+            Action::ListWindowThemes
         );
     }
 }

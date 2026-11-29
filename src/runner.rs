@@ -1,7 +1,8 @@
-//! Cross-platform pseudo-terminal command execution.
+//! Cross-platform pseudo-terminal command execution and bounded stdin capture.
 
 mod pty;
 mod query;
+mod stdin;
 mod types;
 
 use std::ffi::{OsStr, OsString};
@@ -12,7 +13,7 @@ pub use types::{
     PtyDimensions, RawCapture, RunnerConfig, TargetPlatform,
 };
 
-use crate::cli::{CommandInvocation, ShellProgram};
+use crate::cli::{CommandInvocation, ShellProgram, TimeoutSetting};
 
 /// Resolves a [`CommandInvocation`] into a concrete executable, argument vector, and environment.
 #[must_use]
@@ -173,6 +174,20 @@ pub fn execute(config: &RunnerConfig) -> anyhow::Result<RawCapture> {
         config.max_capture_bytes,
         config.terminal_colors,
     )
+}
+
+/// Reads pre-captured terminal output bytes from standard input until EOF, enforcing
+/// `timeout` and `max_capture_bytes`.
+///
+/// On timeout, the background reader thread is detached while blocked on `io::stdin()`, which
+/// keeps `std::io::Stdin` locked until `stdin` produces data/EOF or the process exits.
+///
+/// # Errors
+///
+/// Returns an error if reading stdin fails, input exceeds `max_capture_bytes`, or `timeout`
+/// elapses before EOF.
+pub fn capture_stdin(timeout: TimeoutSetting, max_capture_bytes: usize) -> anyhow::Result<Vec<u8>> {
+    stdin::capture_stdin(timeout, max_capture_bytes)
 }
 
 #[cfg(windows)]

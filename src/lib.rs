@@ -70,14 +70,9 @@ fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
     );
     let prepared_font = render::prepare_font(&resolved.styling.font)?;
 
-    let runner_config =
-        runner::RunnerConfig::from(&resolved).with_terminal_colors(runner::TerminalQueryColors {
-            foreground: loaded_theme.palette.foreground,
-            background: loaded_theme.palette.background,
-        });
-    let capture = runner::execute(&runner_config)?;
+    let (raw_bytes, exit_code) = capture_input(&resolved, &loaded_theme.palette)?;
 
-    let document = terminal::extract_screen(&capture.bytes, &resolved);
+    let document = terminal::extract_screen(&raw_bytes, &resolved);
     let metrics = render::CellMetrics::from_font_size_pixels(resolved.styling.font_size_pixels);
     let rendered_svg = render::build_svg(
         &document,
@@ -141,10 +136,38 @@ fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
         clipboard::copy_image(backend, &clipboard_image)?;
     }
 
-    let exit_code = capture
-        .exit_status
-        .process_exit_code(resolved.execution.ignore_exit_code);
     Ok(ExitCode::from(exit_code))
+}
+
+fn capture_input(
+    resolved: &config::ResolvedConfig,
+    palette: &theme::ColorTheme,
+) -> anyhow::Result<(Vec<u8>, u8)> {
+    match &resolved.execution.source {
+        cli::CaptureSource::Command(command) => {
+            let runner_config = runner::RunnerConfig::new(
+                command.clone(),
+                runner::PtyDimensions::from(&resolved.sizing),
+                resolved.execution.timeout,
+            )
+            .with_terminal_colors(runner::TerminalQueryColors {
+                foreground: palette.foreground,
+                background: palette.background,
+            });
+            let capture = runner::execute(&runner_config)?;
+            let exit_code = capture
+                .exit_status
+                .process_exit_code(resolved.execution.ignore_exit_code);
+            Ok((capture.bytes, exit_code))
+        }
+        cli::CaptureSource::Stdin => {
+            let bytes = runner::capture_stdin(
+                resolved.execution.timeout,
+                runner::DEFAULT_MAX_CAPTURE_BYTES,
+            )?;
+            Ok((bytes, 0))
+        }
+    }
 }
 
 fn write_output_file(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {

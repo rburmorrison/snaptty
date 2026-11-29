@@ -4,8 +4,8 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::cli::{
-    BackgroundSpec, CommandInvocation, DimensionConstraint, OutputTargets, TimeoutSetting,
-    WindowMode, WindowTheme,
+    BackgroundSpec, CaptureSource, DimensionConstraint, OutputTargets, TimeoutSetting, WindowMode,
+    WindowTheme,
 };
 
 /// Built-in default Kitty color theme name.
@@ -144,12 +144,12 @@ pub struct StylingConfig {
     pub scale_factor: NonZeroU8,
 }
 
-/// Resolved command execution settings.
+/// Resolved command or stdin capture settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionConfig {
-    /// Target command and invocation mode.
-    pub command: CommandInvocation,
-    /// Maximum execution duration before terminating the child process.
+    /// Target input source (command invocation or piped stdin).
+    pub source: CaptureSource,
+    /// Maximum execution or stdin read duration before aborting.
     pub timeout: TimeoutSetting,
     /// Whether to exit `0` even if the child exits non-zero.
     pub ignore_exit_code: bool,

@@ -167,6 +167,24 @@ pub enum CommandInvocation {
     },
 }
 
+/// Whether standard input is attached to an interactive terminal or piped/redirected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdinKind {
+    /// Standard input is an interactive terminal (TTY).
+    Terminal,
+    /// Standard input is piped or redirected from a non-terminal source.
+    Piped,
+}
+
+/// Input source from which `snaptty` obtains terminal output to render.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureSource {
+    /// Execute a command inside a pseudo-terminal.
+    Command(CommandInvocation),
+    /// Read pre-captured output bytes from standard input.
+    Stdin,
+}
+
 /// Resolved file output target and format.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileOutput {
@@ -185,13 +203,13 @@ pub struct OutputTargets {
     pub clipboard: bool,
 }
 
-/// Validated CLI options for running a command and capturing a screenshot.
+/// Validated CLI options for running a command or reading stdin and capturing a screenshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureOptions {
     /// Output destinations (at least one of file or clipboard).
     pub output: OutputTargets,
-    /// Target command and execution mode.
-    pub command: CommandInvocation,
+    /// Input source (executed command or piped standard input).
+    pub source: CaptureSource,
     /// Optional execution timeout override.
     pub timeout: Option<TimeoutSetting>,
     /// Optional override for exiting `0` even if the child exits non-zero.

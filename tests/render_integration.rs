@@ -1,4 +1,5 @@
-use std::process::Command;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
 
 use resvg::tiny_skia::Pixmap;
 
@@ -367,4 +368,133 @@ fn cli_renders_seamless_box_and_block_primitives_without_gaps_or_dim_knots() {
         (100..=150).contains(&max_dim_red_on_left_wall),
         "expected uniform single-pass dim gray (~133) with no double-alpha overlap knot, saw max R={max_dim_red_on_left_wall}"
     );
+}
+
+fn run_piped_capture(args: &[&str], stdin_bytes: &[u8]) -> std::process::Output {
+    let mut child = Command::new(snaptty_bin())
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn snaptty for piped stdin");
+
+    if !stdin_bytes.is_empty() {
+        child
+            .stdin
+            .as_mut()
+            .expect("piped stdin")
+            .write_all(stdin_bytes)
+            .expect("write piped stdin");
+    }
+    drop(child.stdin.take());
+
+    child.wait_with_output().expect("wait for snaptty")
+}
+
+#[test]
+fn cli_renders_piped_stdin_without_staircasing_or_prompt() {
+    let temp_dir = tempfile::tempdir().expect("create temp dir");
+    let svg_path = temp_dir.path().join("piped.svg");
+    let png_path = temp_dir.path().join("piped.png");
+    let piped_input = b"\x1b[32mfirst-line\x1b[0m\nsecond-line\n";
+
+    for out_path in [&svg_path, &png_path] {
+        let output = run_piped_capture(
+            &[
+                "--no-config",
+                "-o",
+                out_path.to_str().expect("utf-8 output path"),
+            ],
+            piped_input,
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "piped stdin failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"");
+        assert_eq!(output.stderr, b"");
+    }
+
+    let svg = std::fs::read_to_string(&svg_path).expect("read piped SVG");
+    assert!(svg.contains("first-line"));
+    assert!(svg.contains("second-line"));
+    assert!(!svg.contains("stdin"));
+    assert!(!svg.contains("$ "));
+
+    // Both lines must start at the same `<tspan x="...">` coordinate (no LF staircasing).
+    let first_x = svg
+        .lines()
+        .find(|line| line.contains("first-line"))
+        .and_then(|line| line.split("<tspan x=\"").nth(1))
+        .and_then(|rest| rest.split('"').next())
+        .expect("tspan x coordinate on first-line");
+    let second_x = svg
+        .lines()
+        .find(|line| line.contains("second-line"))
+        .and_then(|line| line.split("<tspan x=\"").nth(1))
+        .and_then(|rest| rest.split('"').next())
+        .expect("tspan x coordinate on second-line");
+    assert_eq!(
+        first_x, second_x,
+        "expected aligned column 0 for piped LF lines, got {first_x} vs {second_x}"
+    );
+
+    let png_bytes = std::fs::read(&png_path).expect("read piped PNG");
+    let pixmap = Pixmap::decode_png(&png_bytes).expect("decode piped PNG");
+    assert!(pixmap.width() > 0 && pixmap.height() > 0);
+}
+
+#[test]
+fn cli_renders_piped_stdin_titles_and_empty_input() {
+    let temp_dir = tempfile::tempdir().expect("create temp dir");
+    let osc_svg_path = temp_dir.path().join("piped-osc.svg");
+    let explicit_svg_path = temp_dir.path().join("piped-explicit.svg");
+    let empty_png_path = temp_dir.path().join("piped-empty.png");
+
+    let osc_input = b"\x1b]2;Piped OSC Title\x07body-line\n";
+    let osc_output = run_piped_capture(
+        &[
+            "--no-config",
+            "-o",
+            osc_svg_path.to_str().expect("utf-8 path"),
+        ],
+        osc_input,
+    );
+    assert_eq!(osc_output.status.code(), Some(0));
+
+    let explicit_output = run_piped_capture(
+        &[
+            "--no-config",
+            "-o",
+            explicit_svg_path.to_str().expect("utf-8 path"),
+            "--title=Explicit Piped",
+        ],
+        osc_input,
+    );
+    assert_eq!(explicit_output.status.code(), Some(0));
+
+    let osc_svg = std::fs::read_to_string(&osc_svg_path).expect("read osc SVG");
+    assert!(osc_svg.contains("Piped OSC Title"));
+
+    let explicit_svg = std::fs::read_to_string(&explicit_svg_path).expect("read explicit SVG");
+    assert!(explicit_svg.contains("Explicit Piped"));
+    assert!(!explicit_svg.contains("Piped OSC Title"));
+
+    let empty_output = run_piped_capture(
+        &[
+            "--no-config",
+            "-o",
+            empty_png_path.to_str().expect("utf-8 empty png path"),
+        ],
+        b"",
+    );
+    assert_eq!(empty_output.status.code(), Some(0));
+    assert_eq!(empty_output.stdout, b"");
+    let empty_pixmap =
+        Pixmap::decode_png(&std::fs::read(&empty_png_path).expect("read empty piped PNG"))
+            .expect("decode empty piped PNG");
+    assert!(empty_pixmap.width() > 0 && empty_pixmap.height() > 0);
 }

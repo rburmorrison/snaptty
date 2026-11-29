@@ -1,6 +1,8 @@
+use std::borrow::Cow;
+
 use avt::{Color as AvtColor, Pen as AvtPen, Row as AvtRow, ScreenKind, Terminal};
 
-use crate::cli::{CommandInvocation, DimensionConstraint};
+use crate::cli::{CaptureSource, CommandInvocation, DimensionConstraint};
 use crate::config::{PromptDisplay, ResolvedConfig, SizingConfig, TitleDisplay};
 use crate::theme::RgbColor;
 
@@ -12,27 +14,59 @@ use super::types::{
     CellAttributes, CellStyle, PositionedCell, TerminalColor, TerminalDocument, TerminalRow,
 };
 
-/// Extracts a sized, styled [`TerminalDocument`] from raw PTY output bytes using `config`.
+/// Origin of the raw terminal byte stream passed to screen extraction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenInput<'a> {
+    /// Output captured from executing a command in a pseudo-terminal.
+    PtyCommand(&'a CommandInvocation),
+    /// Pre-captured output piped through standard input.
+    PipedStdin,
+}
+
+/// Normalizes bare LF (`\n` not preceded by `\r`) into CRLF (`\r\n`), emulating PTY `ONLCR`
+/// line discipline for piped standard input.
+#[must_use]
+pub fn normalize_line_endings(raw_bytes: &[u8]) -> Vec<u8> {
+    let mut normalized = Vec::with_capacity(raw_bytes.len());
+    let mut previous_was_cr = false;
+
+    for &byte in raw_bytes {
+        if byte == b'\n' && !previous_was_cr {
+            normalized.push(b'\r');
+        }
+        normalized.push(byte);
+        previous_was_cr = byte == b'\r';
+    }
+
+    normalized
+}
+
+/// Extracts a sized, styled [`TerminalDocument`] from raw PTY or stdin bytes using `config`.
 #[must_use]
 pub fn extract_screen(raw_bytes: &[u8], config: &ResolvedConfig) -> TerminalDocument {
+    let input = match &config.execution.source {
+        CaptureSource::Command(command) => ScreenInput::PtyCommand(command),
+        CaptureSource::Stdin => ScreenInput::PipedStdin,
+    };
+
     extract_screen_with(
         raw_bytes,
         config.sizing,
         &config.prompt,
         &config.title,
-        &config.execution.command,
+        input,
     )
 }
 
-/// Extracts a sized, styled [`TerminalDocument`] from raw PTY bytes and explicit sizing/title
-/// parameters.
+/// Extracts a sized, styled [`TerminalDocument`] from raw terminal bytes and explicit
+/// sizing/title parameters.
 #[must_use]
 pub fn extract_screen_with(
     raw_bytes: &[u8],
     sizing: SizingConfig,
     prompt: &PromptDisplay,
     title: &TitleDisplay,
-    command: &CommandInvocation,
+    input: ScreenInput<'_>,
 ) -> TerminalDocument {
     let pty_cols = usize::from(sizing.columns.get());
     let pty_rows = usize::from(sizing.rows.get());
@@ -47,16 +81,25 @@ pub fn extract_screen_with(
         }
     };
 
-    let decoded = String::from_utf8_lossy(raw_bytes);
+    let feed_bytes: Cow<'_, [u8]> = match input {
+        ScreenInput::PtyCommand(_) => Cow::Borrowed(raw_bytes),
+        ScreenInput::PipedStdin => Cow::Owned(normalize_line_endings(raw_bytes)),
+    };
+    let decoded = String::from_utf8_lossy(feed_bytes.as_ref());
     terminal.feed(&*decoded);
+
+    let (command_display, effective_prompt) = match input {
+        ScreenInput::PtyCommand(command) => (Some(format_command_display(command)), prompt),
+        ScreenInput::PipedStdin => (None, &PromptDisplay::Hidden),
+    };
 
     let mut extracted_rows = collect_screen_rows(&terminal);
     trim_trailing_empty_rows(&mut extracted_rows);
 
-    let (output_rows, truncated_row_count) = apply_row_sizing(extracted_rows, sizing.rows, prompt);
+    let (output_rows, truncated_row_count) =
+        apply_row_sizing(extracted_rows, sizing.rows, effective_prompt);
 
-    let command_display = format_command_display(command);
-    let resolved_title = resolve_title(title, raw_bytes, &command_display);
+    let resolved_title = resolve_title(title, raw_bytes, command_display.as_deref());
 
     let truncation_footer_width = match truncated_row_count {
         0 => 0,
@@ -64,9 +107,9 @@ pub fn extract_screen_with(
         count => char_display_len(&format!("… {count} more lines")),
     };
 
-    let prompt_width = match prompt {
-        PromptDisplay::Hidden => 0,
-        PromptDisplay::Shown { prefix } => prompt_unwrapped_width_columns(prefix, &command_display),
+    let prompt_width = match (effective_prompt, command_display.as_deref()) {
+        (PromptDisplay::Shown { prefix }, Some(cmd)) => prompt_unwrapped_width_columns(prefix, cmd),
+        _ => 0,
     };
 
     let output_width = output_rows
@@ -81,9 +124,9 @@ pub fn extract_screen_with(
         DimensionConstraint::Max(max_cols) => desired_columns.clamp(1, max_cols.get()),
     };
 
-    let prompt_rows = match prompt {
-        PromptDisplay::Hidden => Vec::new(),
-        PromptDisplay::Shown { prefix } => build_prompt_rows(prefix, &command_display, columns),
+    let prompt_rows = match (effective_prompt, command_display.as_deref()) {
+        (PromptDisplay::Shown { prefix }, Some(cmd)) => build_prompt_rows(prefix, cmd, columns),
+        _ => Vec::new(),
     };
 
     TerminalDocument {
@@ -196,12 +239,16 @@ fn apply_row_sizing(
     (rows, truncated_row_count)
 }
 
-fn resolve_title(policy: &TitleDisplay, raw_bytes: &[u8], command_display: &str) -> Option<String> {
+fn resolve_title(
+    policy: &TitleDisplay,
+    raw_bytes: &[u8],
+    command_display: Option<&str>,
+) -> Option<String> {
     match policy {
         TitleDisplay::Hidden => None,
         TitleDisplay::Explicit(explicit) => Some(explicit.clone()),
         TitleDisplay::Auto => {
-            Some(extract_osc_window_title(raw_bytes).unwrap_or_else(|| command_display.to_owned()))
+            extract_osc_window_title(raw_bytes).or_else(|| command_display.map(str::to_owned))
         }
     }
 }
@@ -221,7 +268,7 @@ mod tests {
     use crate::terminal::types::TerminalColor;
     use crate::theme::RgbColor;
 
-    use super::extract_screen_with;
+    use super::{ScreenInput, extract_screen_with, normalize_line_endings};
 
     fn nz(value: u16) -> NonZeroU16 {
         NonZeroU16::new(value).expect("test dimension must be non-zero")
@@ -259,7 +306,7 @@ mod tests {
             sizing,
             &PromptDisplay::Hidden,
             &TitleDisplay::Hidden,
-            &echo_cmd("test"),
+            ScreenInput::PtyCommand(&echo_cmd("test")),
         );
 
         assert_eq!(doc.output_rows.len(), 1);
@@ -296,7 +343,7 @@ mod tests {
             sizing,
             &PromptDisplay::Hidden,
             &TitleDisplay::Hidden,
-            &echo_cmd("wide"),
+            ScreenInput::PtyCommand(&echo_cmd("wide")),
         );
 
         assert_eq!(doc.columns, 4);
@@ -342,7 +389,7 @@ mod tests {
                 prefix: String::from("$ "),
             },
             &TitleDisplay::Auto,
-            &echo_cmd("lines"),
+            ScreenInput::PtyCommand(&echo_cmd("lines")),
         );
 
         assert_eq!(doc.output_rows.len(), 3);
@@ -371,7 +418,7 @@ mod tests {
             sizing,
             &PromptDisplay::Hidden,
             &TitleDisplay::Hidden,
-            &echo_cmd("hi"),
+            ScreenInput::PtyCommand(&echo_cmd("hi")),
         );
 
         assert_eq!(doc.columns, 20);
@@ -393,7 +440,7 @@ mod tests {
             sizing,
             &PromptDisplay::Hidden,
             &TitleDisplay::Hidden,
-            &echo_cmd("empty"),
+            ScreenInput::PtyCommand(&echo_cmd("empty")),
         );
 
         assert_eq!(doc.columns, 1);
@@ -413,7 +460,7 @@ mod tests {
             sizing,
             &PromptDisplay::Hidden,
             &TitleDisplay::Auto,
-            &echo_cmd("tui"),
+            ScreenInput::PtyCommand(&echo_cmd("tui")),
         );
 
         assert_eq!(doc.output_rows.len(), 1);
@@ -434,7 +481,7 @@ mod tests {
             sizing,
             &PromptDisplay::Hidden,
             &TitleDisplay::Explicit(String::from("Override")),
-            &echo_cmd("hi"),
+            ScreenInput::PtyCommand(&echo_cmd("hi")),
         );
         assert_eq!(explicit.title.as_deref(), Some("Override"));
 
@@ -443,7 +490,7 @@ mod tests {
             sizing,
             &PromptDisplay::Hidden,
             &TitleDisplay::Auto,
-            &echo_cmd("hi"),
+            ScreenInput::PtyCommand(&echo_cmd("hi")),
         );
         assert_eq!(osc.title.as_deref(), Some("OSC Title"));
 
@@ -452,7 +499,7 @@ mod tests {
             sizing,
             &PromptDisplay::Hidden,
             &TitleDisplay::Auto,
-            &echo_cmd("hi"),
+            ScreenInput::PtyCommand(&echo_cmd("hi")),
         );
         assert_eq!(fallback.title.as_deref(), Some("echo hi"));
     }
@@ -470,12 +517,147 @@ mod tests {
                 prefix: String::from("$ "),
             },
             &TitleDisplay::Hidden,
-            &echo_cmd("very-long-arg"),
+            ScreenInput::PtyCommand(&echo_cmd("very-long-arg")),
         );
 
         assert_eq!(doc.columns, 10);
         assert_eq!(doc.prompt_rows.len(), 2);
         assert_eq!(row_plain_text(&doc.prompt_rows[0]), "$ echo ver");
         assert_eq!(row_plain_text(&doc.prompt_rows[1]), "y-long-arg");
+    }
+
+    #[test]
+    fn normalizes_bare_lf_to_crlf_without_doubling_existing_crlf() {
+        assert_eq!(normalize_line_endings(b""), b"");
+        assert_eq!(normalize_line_endings(b"a\nb\n"), b"a\r\nb\r\n");
+        assert_eq!(normalize_line_endings(b"a\r\nb\r\n"), b"a\r\nb\r\n");
+        assert_eq!(normalize_line_endings(b"\n\n"), b"\r\n\r\n");
+        assert_eq!(
+            normalize_line_endings(b"10%\r50%\r100%\n\x1b[32mdone\x1b[0m\n"),
+            b"10%\r50%\r100%\r\n\x1b[32mdone\x1b[0m\r\n"
+        );
+    }
+
+    #[test]
+    fn piped_stdin_normalizes_newlines_preserves_cr_overwrites_and_omits_prompt() {
+        let bytes = b"\x1b[32malpha\x1b[0m\nbeta\n10%\r99%\n";
+        let sizing = SizingConfig {
+            rows: DimensionConstraint::Max(nz(10)),
+            columns: DimensionConstraint::Max(nz(40)),
+        };
+        let doc = extract_screen_with(
+            bytes,
+            sizing,
+            &PromptDisplay::Shown {
+                prefix: String::from("$ "),
+            },
+            &TitleDisplay::Auto,
+            ScreenInput::PipedStdin,
+        );
+
+        assert_eq!(doc.prompt_rows, []);
+        assert_eq!(doc.title, None);
+        assert_eq!(doc.columns, 5);
+        assert_eq!(doc.output_rows.len(), 3);
+        assert_eq!(row_plain_text(&doc.output_rows[0]), "alpha");
+        assert_eq!(doc.output_rows[0].cells[0].column, 0);
+        assert_eq!(row_plain_text(&doc.output_rows[1]), "beta");
+        assert_eq!(doc.output_rows[1].cells[0].column, 0);
+        assert_eq!(row_plain_text(&doc.output_rows[2]), "99%");
+        assert_eq!(doc.output_rows[2].cells[0].column, 0);
+    }
+
+    #[test]
+    fn piped_stdin_resolves_title_explicit_then_osc_then_none() {
+        let bytes = b"\x1b]2;Piped OSC\x07hello\n";
+        let sizing = SizingConfig {
+            rows: DimensionConstraint::Max(nz(5)),
+            columns: DimensionConstraint::Max(nz(40)),
+        };
+
+        let explicit = extract_screen_with(
+            bytes,
+            sizing,
+            &PromptDisplay::Hidden,
+            &TitleDisplay::Explicit(String::from("Custom")),
+            ScreenInput::PipedStdin,
+        );
+        assert_eq!(explicit.title.as_deref(), Some("Custom"));
+
+        let osc = extract_screen_with(
+            bytes,
+            sizing,
+            &PromptDisplay::Hidden,
+            &TitleDisplay::Auto,
+            ScreenInput::PipedStdin,
+        );
+        assert_eq!(osc.title.as_deref(), Some("Piped OSC"));
+
+        let none = extract_screen_with(
+            b"plain\n",
+            sizing,
+            &PromptDisplay::Hidden,
+            &TitleDisplay::Auto,
+            ScreenInput::PipedStdin,
+        );
+        assert_eq!(none.title, None);
+    }
+
+    #[test]
+    fn piped_stdin_handles_empty_input_wrapping_and_truncation() {
+        let empty_max = extract_screen_with(
+            b"",
+            SizingConfig {
+                rows: DimensionConstraint::Max(nz(10)),
+                columns: DimensionConstraint::Max(nz(40)),
+            },
+            &PromptDisplay::Hidden,
+            &TitleDisplay::Auto,
+            ScreenInput::PipedStdin,
+        );
+        assert_eq!(empty_max.columns, 1);
+        assert_eq!(empty_max.output_rows.len(), 1);
+        assert!(empty_max.output_rows[0].is_empty());
+
+        let empty_fixed = extract_screen_with(
+            b"",
+            SizingConfig {
+                rows: DimensionConstraint::Fixed(nz(4)),
+                columns: DimensionConstraint::Fixed(nz(12)),
+            },
+            &PromptDisplay::Hidden,
+            &TitleDisplay::Auto,
+            ScreenInput::PipedStdin,
+        );
+        assert_eq!(empty_fixed.columns, 12);
+        assert_eq!(empty_fixed.output_rows.len(), 4);
+        assert!(
+            empty_fixed
+                .output_rows
+                .iter()
+                .all(super::TerminalRow::is_empty)
+        );
+
+        let wrapped_and_truncated = extract_screen_with(
+            b"abcdefgh\n1234\n5678\n",
+            SizingConfig {
+                rows: DimensionConstraint::Max(nz(2)),
+                columns: DimensionConstraint::Max(nz(4)),
+            },
+            &PromptDisplay::Hidden,
+            &TitleDisplay::Auto,
+            ScreenInput::PipedStdin,
+        );
+        assert_eq!(wrapped_and_truncated.columns, 4);
+        assert_eq!(wrapped_and_truncated.output_rows.len(), 2);
+        assert_eq!(
+            row_plain_text(&wrapped_and_truncated.output_rows[0]),
+            "abcd"
+        );
+        assert_eq!(
+            row_plain_text(&wrapped_and_truncated.output_rows[1]),
+            "efgh"
+        );
+        assert_eq!(wrapped_and_truncated.truncated_row_count, 2);
     }
 }
