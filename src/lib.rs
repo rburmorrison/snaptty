@@ -53,9 +53,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
                 let json_output = metadata::format_json(&payload)?;
                 write_stdout(json_output.as_bytes(), "theme list JSON")?;
             } else {
-                let use_color = io::stdout().is_terminal()
-                    && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
-                let style = if use_color {
+                let style = if stdout_supports_ansi_color() {
                     theme::ThemeListStyle::AnsiColor
                 } else {
                     theme::ThemeListStyle::Plain
@@ -71,7 +69,12 @@ pub fn run() -> anyhow::Result<ExitCode> {
                 let json_output = metadata::format_json(&payload)?;
                 write_stdout(json_output.as_bytes(), "window theme list JSON")?;
             } else {
-                let listing = window::format_window_theme_list();
+                let style = if stdout_supports_ansi_color() {
+                    window::WindowThemeListStyle::AnsiColor
+                } else {
+                    window::WindowThemeListStyle::Plain
+                };
+                let listing = window::format_window_theme_list_with_style(style);
                 write_stdout(listing.as_bytes(), "window theme list")?;
             }
             Ok(ExitCode::SUCCESS)
@@ -82,6 +85,10 @@ pub fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn stdout_supports_ansi_color() -> bool {
+    io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
 }
 
 struct CapturedInput {

@@ -2,13 +2,15 @@
 
 mod generic;
 mod linux;
+mod listing;
 mod macos;
 mod palette;
 mod types;
 mod windows;
 
-use std::fmt::Write as _;
-
+pub use listing::{
+    WindowThemeListStyle, format_window_theme_list, format_window_theme_list_with_style,
+};
 pub use types::{
     ControlAlignment, ControlHorizontalAnchor, ShadowSpec, TitleAlignment, TitlebarLayout,
     WindowChrome, WindowChromeColors, WindowControlGlyph, WindowControlShape, WindowFrameLayout,
@@ -53,48 +55,23 @@ pub fn resolve_window_chrome(
     window_mode: WindowMode,
     color_theme: &ColorTheme,
 ) -> anyhow::Result<WindowChrome> {
-    let chrome = match window_theme {
+    Ok(resolve_window_chrome_infallible(
+        window_theme,
+        window_mode,
+        color_theme,
+    ))
+}
+
+pub(super) fn resolve_window_chrome_infallible(
+    window_theme: WindowTheme,
+    window_mode: WindowMode,
+    color_theme: &ColorTheme,
+) -> WindowChrome {
+    match window_theme {
         WindowTheme::Generic => generic::build_chrome(window_mode, color_theme),
         WindowTheme::Macos => macos::build_chrome(window_mode, color_theme),
         WindowTheme::Windows => windows::build_chrome(window_mode, color_theme),
         WindowTheme::Linux => linux::build_chrome(window_mode, color_theme),
-    };
-
-    Ok(chrome)
-}
-
-/// Formats built-in window themes and their availability for `--list-window-themes`.
-#[must_use]
-pub fn format_window_theme_list() -> String {
-    let name_width = WINDOW_THEMES
-        .iter()
-        .map(|entry| entry.name.len())
-        .max()
-        .unwrap_or(0);
-    let status_width = WINDOW_THEMES
-        .iter()
-        .map(|entry| availability_label(entry.implemented).len())
-        .max()
-        .unwrap_or(0);
-
-    let mut output = String::new();
-    for entry in WINDOW_THEMES {
-        let status = availability_label(entry.implemented);
-        let _ = writeln!(
-            output,
-            "{:<name_width$}  {:<status_width$}  {}",
-            entry.name, status, entry.description
-        );
-    }
-
-    output
-}
-
-const fn availability_label(implemented: bool) -> &'static str {
-    if implemented {
-        "available"
-    } else {
-        "not yet implemented"
     }
 }
 
@@ -220,8 +197,26 @@ mod tests {
         }
     }
 
+    fn strip_ansi_csi(input: &str) -> String {
+        let mut stripped = String::with_capacity(input.len());
+        let mut chars = input.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' && chars.peek() == Some(&'[') {
+                chars.next();
+                for seq_ch in chars.by_ref() {
+                    if ('@'..='~').contains(&seq_ch) {
+                        break;
+                    }
+                }
+            } else {
+                stripped.push(ch);
+            }
+        }
+        stripped
+    }
+
     #[test]
-    fn all_platform_window_themes_resolve_and_listing_marks_all_available() {
+    fn all_platform_window_themes_resolve_and_plain_listing_formats_cleanly() {
         let dark = bundled_palette("default-dark");
 
         for theme in [
@@ -236,10 +231,81 @@ mod tests {
         }
 
         let listed = format_window_theme_list();
-        assert!(listed.contains("generic  available"), "{listed}");
-        assert!(listed.contains("macos    available"), "{listed}");
-        assert!(listed.contains("windows  available"), "{listed}");
-        assert!(listed.contains("linux    available"), "{listed}");
+        assert!(!listed.contains('\x1b'), "{listed}");
+        assert!(
+            listed.starts_with("Window Themes (4) [auto, light, dark]\n"),
+            "{listed}"
+        );
+        assert!(listed.contains("  generic  default  "), "{listed}");
+        for entry in WINDOW_THEMES {
+            assert!(listed.contains(entry.name), "{listed}");
+            assert!(listed.contains(entry.description), "{listed}");
+        }
+    }
+
+    #[test]
+    fn ansi_window_theme_listing_renders_aligned_truecolor_cards() {
+        use unicode_width::UnicodeWidthStr as _;
+
+        let ansi = format_window_theme_list_with_style(WindowThemeListStyle::AnsiColor);
+        assert!(
+            ansi.starts_with(
+                "\x1b[1;36mWindow Themes\x1b[0m \x1b[2m(4 · modes: auto, light, dark)\x1b[0m\n"
+            ),
+            "{ansi}"
+        );
+
+        // macOS traffic-light RGB fills come from real chrome controls.
+        assert!(ansi.contains("38;2;255;95;87"), "{ansi}");
+        assert!(ansi.contains("38;2;254;188;46"), "{ansi}");
+        assert!(ansi.contains("38;2;40;200;64"), "{ansi}");
+
+        let plain = strip_ansi_csi(&ansi);
+        assert!(plain.contains("generic  default"), "{plain}");
+        assert!(
+            plain.contains("title: centered · controls: none · modes: dark / light"),
+            "{plain}"
+        );
+        assert!(
+            plain.contains("title: centered · controls: left · modes: dark / light"),
+            "{plain}"
+        );
+        assert!(
+            plain.contains("title: left tab · controls: right · modes: dark / light"),
+            "{plain}"
+        );
+        assert!(
+            plain.contains("title: centered · controls: right · modes: dark / light"),
+            "{plain}"
+        );
+        for entry in WINDOW_THEMES {
+            assert!(plain.contains(entry.name), "{plain}");
+            assert!(plain.contains(entry.description), "{plain}");
+        }
+
+        let mut frame_line_count = 0usize;
+        for line in plain.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('╭') {
+                let end = line.find('╮').expect("closing top-right corner");
+                let frame_slice = &line[..end + '╮'.len_utf8()];
+                assert_eq!(frame_slice.width(), 27, "misaligned top border: {line}");
+                frame_line_count += 1;
+            } else if trimmed.starts_with('│') {
+                let first = line.find('│').expect("left border");
+                let rest = &line[first + '│'.len_utf8()..];
+                let second = rest.find('│').expect("right border");
+                let frame_slice = &line[..first + '│'.len_utf8() + second + '│'.len_utf8()];
+                assert_eq!(frame_slice.width(), 27, "misaligned body row: {line}");
+                frame_line_count += 1;
+            } else if trimmed.starts_with('╰') {
+                let end = line.find('╯').expect("closing bottom-right corner");
+                let frame_slice = &line[..end + '╯'.len_utf8()];
+                assert_eq!(frame_slice.width(), 27, "misaligned bottom border: {line}");
+                frame_line_count += 1;
+            }
+        }
+        assert_eq!(frame_line_count, 16);
     }
 
     #[test]

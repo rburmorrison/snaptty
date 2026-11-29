@@ -743,6 +743,21 @@ fn cli_supports_discovery_json_and_shell_completions() {
     let themes = themes_json["themes"].as_array().expect("themes array");
     assert!(themes.iter().any(|entry| entry["name"] == "default-dark"));
 
+    let window_themes_plain_run = Command::new(snaptty_bin())
+        .args(["--list-window-themes"])
+        .output()
+        .expect("run --list-window-themes");
+    assert_eq!(window_themes_plain_run.status.code(), Some(0));
+    assert_eq!(window_themes_plain_run.stderr, b"");
+    let window_plain =
+        String::from_utf8(window_themes_plain_run.stdout).expect("valid UTF-8 window theme list");
+    assert!(!window_plain.contains('\x1b'));
+    assert!(window_plain.starts_with("Window Themes (4) [auto, light, dark]\n"));
+    assert!(window_plain.contains("generic  default"));
+    for name in ["generic", "macos", "windows", "linux"] {
+        assert!(window_plain.contains(name));
+    }
+
     let window_themes_run = Command::new(snaptty_bin())
         .args(["--list-window-themes", "--json"])
         .output()
