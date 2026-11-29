@@ -162,8 +162,7 @@ pub(super) fn collect_linux_environment() -> LinuxEnvironmentSnapshot {
     let path_env = std::env::var_os("PATH");
     let path_dirs: Vec<PathBuf> = path_env
         .as_deref()
-        .map(|raw| std::env::split_paths(raw).collect())
-        .unwrap_or_default();
+        .map_or_default(|raw| std::env::split_paths(raw).collect());
 
     let wsl_interop = std::env::var_os("WSL_INTEROP");
     let wsl_interop_socket_exists = wsl_interop

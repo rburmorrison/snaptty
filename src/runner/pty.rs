@@ -218,17 +218,14 @@ fn read_pty_output(
     }
 }
 
+#[cfg(unix)]
 fn is_pty_eof_error(error: &io::Error) -> bool {
-    #[cfg(unix)]
-    {
-        error.raw_os_error() == Some(libc::EIO)
-    }
+    error.raw_os_error() == Some(libc::EIO)
+}
 
-    #[cfg(not(unix))]
-    {
-        let _ = error;
-        false
-    }
+#[cfg(not(unix))]
+const fn is_pty_eof_error(_error: &io::Error) -> bool {
+    false
 }
 
 fn spawn_waiter_thread(
