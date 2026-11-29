@@ -12,13 +12,21 @@ tracked separately in `Cargo.toml` and `Cargo.lock`.
   (foreground, background, cursor, selection, and ANSI `color0`–`color15`) of the
   [kitty](https://sw.kovidgoyal.net/kitty/) terminal emulator by Kovid Goyal.
 - **Upstream Project**: <https://github.com/kovidgoyal/kitty> (licensed under GPL-3.0).
-- **Notice**: No kitty source code or configuration files are copied or redistributed in `snaptty`.
+- **Notice**: No kitty source code or configuration files are copied in `resources/themes/default-dark.conf`.
 
 ### `default-light` (`resources/themes/default-light.conf`)
 
 - **Origin**: Original light palette authored for `snaptty` as a contrast-tuned light counterpart
   to `default-dark`.
-- **License**: Same license as `snaptty`.
+- **License**: `AGPL-3.0-or-later` (same license as `snaptty`).
+
+### Bundled Kitty Themes (`resources/themes/kitty-themes.zip`)
+
+- **Upstream Project**: <https://github.com/kovidgoyal/kitty-themes>
+- **Filtering & Provenance**: Curated automatically via `cargo run -p xtask -- sync-kitty-themes` to
+  include only themes declaring an explicit, unambiguous AGPL-3.0-compatible license and passing
+  `snaptty`'s Kitty `.conf` parser.
+- **Full Attribution & License Texts**: See [THIRD_PARTY_THEMES.md](THIRD_PARTY_THEMES.md).
 
 ## Bundled Fonts
 

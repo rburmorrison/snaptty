@@ -200,7 +200,7 @@ mod tests {
             .decode(&encoded_command)
             .expect("valid encoded command base64");
         let (chunks, remainder) = utf16_le_bytes.as_chunks::<2>();
-        assert_eq!(remainder, []);
+        assert_eq!(remainder, [0_u8; 0]);
         let code_units: Vec<u16> = chunks.iter().copied().map(u16::from_le_bytes).collect();
         let round_tripped = String::from_utf16(&code_units).expect("valid UTF-16LE");
         assert_eq!(round_tripped, script);

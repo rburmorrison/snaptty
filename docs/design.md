@@ -261,11 +261,14 @@ In keeping with the repository's core architectural guideline—**pure logic ove
      - Supports `foreground`, `background`, `color0`–`color15`, `cursor`, `cursor_text_color`, `selection_foreground`, `selection_background`, and optional chrome accent hints (`active_border_color`, `tab_bar_background`).
      - Ignores unsupported Kitty directives gracefully so real-world Kitty theme files work out of the box without errors.
    - Computes relative luminance (`0.2126 R + 0.7152 G + 0.0722 B` in linear sRGB) of `background` to resolve `--window-mode auto` into `Light` or `Dark`.
-   - Theme discovery order for `--theme <value>`:
+   - Theme discovery order for `--theme <value>` (with case-insensitive display-name matching and unambiguous filename-stem/slug fallback):
      1. Direct file path (if `<value>` points to an existing file).
-     2. User `snaptty` themes dir (`<config_dir>/snaptty/themes/<name>.conf`).
-     3. User Kitty themes dir (`~/.config/kitty/themes/<name>.conf`).
-     4. Curated themes bundled into the binary (`include_str!`).
+     2. User `snaptty` themes dir (`<config_dir>/snaptty/themes/*.conf`).
+     3. User Kitty themes dir (`$KITTY_CONFIG_DIRECTORY/themes`, `$XDG_CONFIG_HOME/kitty/themes`, or `~/.config/kitty/themes`).
+     4. Kitty local theme cache (`kitty-themes.zip` in `$KITTY_CACHE_DIRECTORY`, `~/Library/Caches/kitty`, `$XDG_CACHE_HOME/kitty`, or `~/.cache/kitty`).
+     5. Built-in `snaptty` themes (`default-dark`, `default-light`).
+     6. Bundled verified Kitty theme archive (`resources/themes/kitty-themes.zip`, filtered via `xtask` for AGPL-3.0 license compatibility and parser cleanliness).
+   - `--list-themes` groups discovered themes by source with dark/light badges, author/license attribution, and 24-bit color swatches when writing to a terminal (`NO_COLOR` or piped output uses plain text).
 
 5. **`window` (Pure Core)**:
    - Defines window chrome geometry and SVG chrome primitives for each `(WindowTheme, WindowMode)` pair:
@@ -335,7 +338,7 @@ Track implementation progress by updating these checklists as milestones are com
 
 ### Milestone 3 — Platform Window Themes & Visual Polish
 - [ ] `macos`, `windows` (Windows Terminal), and `linux` (GNOME/Adwaita) window themes, each with light and dark variants.
-- [ ] Curated pack of popular bundled Kitty themes (e.g., Catppuccin, Tokyo Night, Dracula, Gruvbox, Nord, Solarized, One Dark/Light) (`~/.config/kitty/themes` discovery implemented).
+- [x] Curated pack of popular bundled Kitty themes (e.g., Catppuccin, Tokyo Night, Dracula, Gruvbox, Nord, Solarized, One Dark/Light) (`~/.config/kitty/themes` and `kitty-themes.zip` cache discovery + license/parser-verified bundled Kitty themes archive implemented).
 - [ ] Vector primitives for Unicode box-drawing and block characters (`U+2500`–`U+259F`).
 - [x] `--background` solid colors and gradients, `--padding`, `--no-shadow`.
 - [x] `--list-themes` and `--list-window-themes` discovery commands.

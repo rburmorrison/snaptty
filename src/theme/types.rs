@@ -235,6 +235,47 @@ impl ColorTheme {
             WindowMode::Auto => self.natural_window_mode(),
         }
     }
+
+    /// Extracts compact preview colors (`background`, `foreground`, and ANSI `color1`–`color6`).
+    #[must_use]
+    pub const fn preview_colors(&self) -> ThemePreviewColors {
+        ThemePreviewColors {
+            background: self.background,
+            foreground: self.foreground,
+            accents: [
+                self.ansi[1],
+                self.ansi[2],
+                self.ansi[3],
+                self.ansi[4],
+                self.ansi[5],
+                self.ansi[6],
+            ],
+        }
+    }
+}
+
+/// Compact color sample used to render terminal swatches in `--list-themes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemePreviewColors {
+    /// Terminal background color.
+    pub background: RgbColor,
+    /// Terminal foreground color.
+    pub foreground: RgbColor,
+    /// First six chromatic ANSI palette entries (`color1` through `color6`).
+    pub accents: [RgbColor; 6],
+}
+
+/// Optional creator, licensing, and preview metadata for a discovered theme.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ThemeMetadata {
+    /// Theme author or maintainer attribution.
+    pub author: Option<String>,
+    /// Theme license identifier or notice.
+    pub license: Option<String>,
+    /// Natural light or dark classification.
+    pub mode: Option<ResolvedWindowMode>,
+    /// Compact palette preview colors for `--list-themes`.
+    pub preview: Option<ThemePreviewColors>,
 }
 
 /// Origin from which a Kitty color theme was loaded or discovered.
@@ -246,8 +287,12 @@ pub enum ThemeSource {
     SnapttyDir(PathBuf),
     /// Theme file in the user's Kitty themes directory.
     KittyDir(PathBuf),
-    /// Built-in theme compiled into the `snaptty` binary.
+    /// Theme inside Kitty's local `kitty-themes.zip` cache archive.
+    KittyCache(PathBuf),
+    /// Built-in `snaptty` theme compiled into the binary.
     Bundled,
+    /// Verified Kitty theme inside the bundled `kitty-themes.zip` archive.
+    BundledKitty,
 }
 
 /// Discovered Kitty color theme entry returned by theme listing.
@@ -257,6 +302,8 @@ pub struct DiscoveredTheme {
     pub name: String,
     /// Where the theme is located.
     pub source: ThemeSource,
+    /// Optional creator, license, and swatch metadata.
+    pub metadata: ThemeMetadata,
 }
 
 /// Resolved and parsed Kitty color theme ready for rendering and window chrome selection.

@@ -9,7 +9,7 @@ pub mod theme;
 pub mod window;
 
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, IsTerminal as _, Write as _};
 use std::process::ExitCode;
 
 use anyhow::Context as _;
@@ -27,7 +27,14 @@ pub fn run() -> anyhow::Result<ExitCode> {
     match action {
         Action::Capture(options) => run_capture(*options),
         Action::ListThemes => {
-            let listing = theme::format_theme_list(&theme::list_themes());
+            let use_color = io::stdout().is_terminal()
+                && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+            let style = if use_color {
+                theme::ThemeListStyle::AnsiColor
+            } else {
+                theme::ThemeListStyle::Plain
+            };
+            let listing = theme::format_theme_list_with_style(&theme::list_themes(), style);
             write_stdout(listing.as_bytes(), "theme list")?;
             Ok(ExitCode::SUCCESS)
         }

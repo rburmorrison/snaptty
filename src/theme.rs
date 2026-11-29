@@ -1,50 +1,32 @@
 //! Kitty color theme parsing, discovery, and luminance resolution.
 
+mod archive;
 mod builtin;
 mod io;
+mod listing;
+mod matching;
 mod parser;
 mod types;
 
-use std::fmt::Write as _;
-
-pub use builtin::{BUNDLED_THEMES, BundledTheme, find_bundled_theme, kitty_default_palette};
-pub use io::{
-    ThemeSearchDirs, default_theme_search_dirs, list_themes, list_themes_from, load_theme,
-    load_theme_from,
+pub use archive::{
+    ArchiveIndexDetail, KittyArchiveEntry, KittyHeaderMetadata, parse_kitty_header_metadata,
+    read_kitty_archive_index, read_kitty_archive_index_with_detail, read_kitty_archive_theme,
 };
+pub use builtin::{
+    BUNDLED_THEMES, BundledTheme, find_bundled_theme, kitty_default_palette,
+    list_bundled_kitty_themes,
+};
+pub use io::{
+    ThemeSearchDirs, default_theme_search_dirs, kitty_cache_archive_from, kitty_themes_dir_from,
+    list_themes, list_themes_from, load_theme, load_theme_from,
+};
+pub use listing::{ThemeListStyle, format_theme_list, format_theme_list_with_style};
+pub use matching::{normalize_theme_key, slugify_theme_name};
 pub use parser::parse_kitty_theme;
 pub use types::{
     ChromeAccentHints, ColorTheme, CursorTextColor, DiscoveredTheme, LIGHT_LUMINANCE_THRESHOLD,
-    LoadedTheme, ResolvedWindowMode, RgbColor, ThemeSource,
+    LoadedTheme, ResolvedWindowMode, RgbColor, ThemeMetadata, ThemePreviewColors, ThemeSource,
 };
-
-/// Formats discovered Kitty color themes as aligned lines for `--list-themes`.
-#[must_use]
-pub fn format_theme_list(themes: &[DiscoveredTheme]) -> String {
-    if themes.is_empty() {
-        return String::new();
-    }
-
-    let name_width = themes
-        .iter()
-        .map(|theme| theme.name.len())
-        .max()
-        .unwrap_or(0);
-
-    let mut output = String::new();
-    for theme in themes {
-        let source_label = match &theme.source {
-            ThemeSource::Bundled => String::from("bundled"),
-            ThemeSource::SnapttyDir(path) => format!("snaptty ({})", path.display()),
-            ThemeSource::KittyDir(path) => format!("kitty ({})", path.display()),
-            ThemeSource::DirectFile(path) => format!("file ({})", path.display()),
-        };
-
-        let _ = writeln!(output, "{:<name_width$}  {source_label}", theme.name);
-    }
-
-    output
-}
 
 #[cfg(test)]
 mod tests {
@@ -253,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn load_and_list_themes_enforce_four_tier_precedence_and_error_rules() {
+    fn load_and_list_themes_enforce_precedence_and_error_rules() {
         let temp_dir = TempDir::new().expect("temp dir");
         let snaptty_themes = temp_dir.path().join("snaptty_themes");
         let kitty_themes = temp_dir.path().join("kitty_themes");
@@ -282,6 +264,7 @@ mod tests {
         let search_dirs = ThemeSearchDirs {
             snaptty_themes_dir: Some(snaptty_themes.clone()),
             kitty_themes_dir: Some(kitty_themes.clone()),
+            kitty_cache_archive: None,
         };
 
         let direct = load_theme_from(&direct_path.display().to_string(), &search_dirs)
@@ -319,27 +302,508 @@ mod tests {
 
         let listed = list_themes_from(&search_dirs);
         let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
+        assert!(names.contains(&"default-dark"));
+        assert!(names.contains(&"default-light"));
+        assert!(names.contains(&"kitty-only"));
+        assert!(names.contains(&"shared"));
+
+        let default_dark_entry = listed
+            .iter()
+            .find(|entry| entry.name == "default-dark")
+            .expect("default-dark listed");
+        assert_eq!(default_dark_entry.source, ThemeSource::Bundled);
+
+        let kitty_only_entry = listed
+            .iter()
+            .find(|entry| entry.name == "kitty-only")
+            .expect("kitty-only listed");
         assert_eq!(
-            names,
-            vec!["default-dark", "default-light", "kitty-only", "shared"]
-        );
-        assert_eq!(listed[0].source, ThemeSource::Bundled);
-        assert_eq!(
-            listed[2].source,
+            kitty_only_entry.source,
             ThemeSource::KittyDir(kitty_themes.join("kitty-only.conf"))
         );
+
+        let shared_entry = listed
+            .iter()
+            .find(|entry| entry.name == "shared")
+            .expect("shared listed");
         assert_eq!(
-            listed[3].source,
+            shared_entry.source,
             ThemeSource::SnapttyDir(snaptty_themes.join("shared.conf"))
         );
 
-        let formatted = format_theme_list(&listed);
-        let expected_prefix = indoc! {"
-            default-dark   bundled
-            default-light  bundled
-        "};
-        assert!(formatted.starts_with(expected_prefix), "{formatted}");
-        assert!(formatted.contains("kitty ("), "{formatted}");
-        assert!(formatted.contains("snaptty ("), "{formatted}");
+        let plain = format_theme_list(&listed);
+        assert!(plain.contains("Built-in Themes"), "{plain}");
+        assert!(plain.contains("User Themes"), "{plain}");
+        assert!(plain.contains("Kitty User Themes"), "{plain}");
+        assert!(!plain.contains("\x1b["), "{plain}");
+
+        let ansi = format_theme_list_with_style(&listed, ThemeListStyle::AnsiColor);
+        assert!(ansi.contains("\x1b[1;36mBuilt-in Themes"), "{ansi}");
+        assert!(ansi.contains("\x1b[38;2;"), "{ansi}");
+        assert!(ansi.contains(" Aa "), "{ansi}");
+    }
+
+    #[test]
+    fn kitty_cache_archive_from_respects_env_and_platform_conventions() {
+        use std::ffi::OsStr;
+        use std::path::Path;
+
+        let home = Path::new("/home/tester");
+        let platform_cache = Path::new("/Users/tester/Library/Caches");
+
+        assert_eq!(
+            kitty_cache_archive_from(
+                Some(OsStr::new("/custom/kitty-cache")),
+                Some(OsStr::new("/custom/xdg-cache")),
+                Some(platform_cache),
+                Some(home)
+            ),
+            Some(PathBuf::from("/custom/kitty-cache/kitty-themes.zip"))
+        );
+
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            kitty_cache_archive_from(
+                Some(OsStr::new("relative/cache")),
+                Some(OsStr::new("/custom/xdg-cache")),
+                Some(platform_cache),
+                Some(home)
+            ),
+            Some(PathBuf::from(
+                "/Users/tester/Library/Caches/kitty/kitty-themes.zip"
+            ))
+        );
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            assert_eq!(
+                kitty_cache_archive_from(
+                    None,
+                    Some(OsStr::new("/custom/xdg-cache")),
+                    Some(platform_cache),
+                    Some(home)
+                ),
+                Some(PathBuf::from("/custom/xdg-cache/kitty/kitty-themes.zip"))
+            );
+            assert_eq!(
+                kitty_cache_archive_from(None, None, None, Some(home)),
+                Some(PathBuf::from("/home/tester/.cache/kitty/kitty-themes.zip"))
+            );
+        }
+
+        assert_eq!(kitty_cache_archive_from(None, None, None, None), None);
+    }
+
+    #[test]
+    fn archive_reader_and_cache_precedence_handle_matching_corruption_and_safety() {
+        use std::io::Write as _;
+
+        let temp_dir = TempDir::new().expect("temp dir");
+        let cache_zip = temp_dir.path().join("kitty-themes.zip");
+        let kitty_dir = temp_dir.path().join("kitty_themes");
+        fs::create_dir_all(&kitty_dir).expect("create kitty dir");
+
+        {
+            let file = fs::File::create(&cache_zip).expect("create cache zip");
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+
+            writer
+                .start_file("kitty-themes-master/themes.json", options)
+                .expect("start themes.json");
+            writer
+                .write_all(
+                    br#"[
+                        {"name": "Tokyo Night", "file": "themes/tokyo_night_night.conf", "author": "Folke", "license": "MIT", "is_dark": true},
+                        {"name": "Cache Only", "file": "themes/cache_only.conf", "author": "Kitty Author", "license": "GPL-3.0", "is_dark": false}
+                    ]"#,
+                )
+                .expect("write themes.json");
+
+            writer
+                .start_file("kitty-themes-master/themes/tokyo_night_night.conf", options)
+                .expect("start tokyo");
+            writer
+                .write_all(b"foreground #c0caf5\nbackground #1a1b26\n")
+                .expect("write tokyo");
+
+            writer
+                .start_file("kitty-themes-master/themes/cache_only.conf", options)
+                .expect("start cache only");
+            writer
+                .write_all(b"foreground #111111\nbackground #f5f5f5\n")
+                .expect("write cache only");
+
+            writer.finish().expect("finish zip");
+        }
+
+        // Override Tokyo Night in KittyDir to verify KittyDir > KittyCache.
+        fs::write(
+            kitty_dir.join("tokyo.conf"),
+            "## name: Tokyo Night\nforeground #ffffff\nbackground #101010\n",
+        )
+        .expect("write kitty override");
+
+        let search_dirs = ThemeSearchDirs {
+            snaptty_themes_dir: None,
+            kitty_themes_dir: Some(kitty_dir),
+            kitty_cache_archive: Some(cache_zip.clone()),
+        };
+
+        let overridden = load_theme_from("tokyo night", &search_dirs).expect("overridden loads");
+        assert!(matches!(overridden.source, ThemeSource::KittyDir(_)));
+        assert_eq!(
+            overridden.palette.background,
+            RgbColor::new(0x10, 0x10, 0x10)
+        );
+
+        let cached_by_name = load_theme_from("cache only", &search_dirs).expect("cache by name");
+        assert_eq!(cached_by_name.source, ThemeSource::KittyCache(cache_zip));
+        assert_eq!(cached_by_name.name, "Cache Only");
+
+        let cached_by_slug = load_theme_from("cache-only", &search_dirs).expect("cache by slug");
+        assert_eq!(cached_by_slug.name, "Cache Only");
+
+        let cached_by_stem = load_theme_from("cache_only", &search_dirs).expect("cache by stem");
+        assert_eq!(cached_by_stem.name, "Cache Only");
+
+        let listed = list_themes_from(&search_dirs);
+        let cache_only_listed = listed
+            .iter()
+            .find(|entry| entry.name == "Cache Only")
+            .expect("cache only listed");
+        assert_eq!(
+            cache_only_listed.metadata.author.as_deref(),
+            Some("Kitty Author")
+        );
+        assert_eq!(
+            cache_only_listed.metadata.license.as_deref(),
+            Some("GPL-3.0")
+        );
+        assert_eq!(
+            cache_only_listed.metadata.mode,
+            Some(ResolvedWindowMode::Light)
+        );
+        assert!(cache_only_listed.metadata.preview.is_some());
+    }
+
+    #[test]
+    fn matching_resolves_slugs_and_reports_ambiguity() {
+        let candidates = [
+            matching::MatchCandidate {
+                display_name: "Solarized Dark",
+                file_stem: Some("solarized_dark"),
+                value: 1,
+            },
+            matching::MatchCandidate {
+                display_name: "Solarized: Dark",
+                file_stem: Some("solarized_dark_alt"),
+                value: 2,
+            },
+        ];
+        let exact = matching::resolve_candidate_match("solarized dark", &candidates);
+        assert_eq!(exact.expect("exact match wins"), Some(&1));
+        let unique_slug = matching::resolve_candidate_match("solarized-dark-alt", &candidates);
+        assert_eq!(unique_slug.expect("unique stem"), Some(&2));
+        let ambiguous_collision = matching::resolve_candidate_match("solarized-dark", &candidates)
+            .expect_err("ambiguous slug should error");
+        assert!(ambiguous_collision.to_string().contains("ambiguous"));
+
+        // Case-insensitive duplicate display names are deduplicated instead of raising ambiguity.
+        let dup_candidates = [
+            matching::MatchCandidate {
+                display_name: "Rose Pine",
+                file_stem: Some("rose_pine"),
+                value: 10,
+            },
+            matching::MatchCandidate {
+                display_name: "rose pine",
+                file_stem: Some("rose_pine_alt"),
+                value: 20,
+            },
+        ];
+        let deduped = matching::resolve_candidate_match("rose-pine", &dup_candidates);
+        assert_eq!(deduped.expect("deduplicated match"), Some(&10));
+
+        assert_eq!(slugify_theme_name("  Rosé_Pine++ "), "rosé-pine");
+        assert_eq!(slugify_theme_name("---...---"), "");
+    }
+
+    #[test]
+    fn archive_reader_handles_corrupt_cache_and_rejects_path_traversal() {
+        use std::io::Write as _;
+
+        let temp_dir = TempDir::new().expect("temp dir");
+        let cache_zip = temp_dir.path().join("kitty-themes.zip");
+        fs::write(&cache_zip, b"corrupt zip bytes").expect("corrupt cache");
+
+        let search_dirs = ThemeSearchDirs {
+            snaptty_themes_dir: None,
+            kitty_themes_dir: None,
+            kitty_cache_archive: Some(cache_zip),
+        };
+        let fallback_builtin =
+            load_theme_from("default-dark", &search_dirs).expect("fallback to builtin");
+        assert_eq!(fallback_builtin.source, ThemeSource::Bundled);
+
+        let evil_zip = temp_dir.path().join("evil.zip");
+        {
+            let file = fs::File::create(&evil_zip).expect("create evil zip");
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            writer
+                .start_file("themes.json", options)
+                .expect("start themes.json");
+            writer
+                .write_all(br#"[{"name": "Evil", "file": "../evil.conf"}]"#)
+                .expect("write evil json");
+            writer.finish().expect("finish evil zip");
+        }
+        let evil_err = read_kitty_archive_index(fs::File::open(&evil_zip).expect("open evil"))
+            .expect_err("reject traversal");
+        assert!(evil_err.to_string().contains("Unsafe archive entry path"));
+    }
+
+    #[test]
+    fn all_bundled_kitty_themes_parse_cleanly_with_licenses() {
+        let mut archive =
+            builtin::open_bundled_kitty_archive().expect("embedded kitty-themes.zip opens");
+        let entries = archive
+            .read_index(ArchiveIndexDetail::WithPreviews)
+            .expect("embedded kitty-themes.zip index readable");
+        assert_ne!(entries, []);
+        for entry in entries {
+            let contents = archive
+                .read_theme(&entry.zip_entry_path)
+                .expect("bundled theme file readable");
+            parse_kitty_theme(&contents).unwrap_or_else(|error| {
+                panic!("bundled theme `{}` failed to parse: {error}", entry.name)
+            });
+            assert!(
+                entry
+                    .metadata
+                    .license
+                    .as_deref()
+                    .is_some_and(|license| !license.is_empty()),
+                "bundled theme `{}` missing license metadata",
+                entry.name
+            );
+            assert!(
+                entry.metadata.preview.is_some(),
+                "bundled theme `{}` missing preview colors",
+                entry.name
+            );
+        }
+    }
+
+    #[test]
+    fn archive_reader_handles_bom_lookup_only_and_conf_scan_fallback() {
+        use std::io::{Cursor, Write as _};
+
+        // Test BOM + hex preview fast-path + LookupOnly skipping missing/corrupt .conf read.
+        let mut zip_bytes = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            let options = zip::write::SimpleFileOptions::default();
+            writer
+                .start_file("themes.json", options)
+                .expect("start themes.json");
+            writer
+                .write_all(
+                    "\u{feff}[{\"name\":\"Fast\",\"file\":\"themes/fast.conf\",\"is_dark\":true,\"background\":\"#111111\",\"foreground\":\"#eeeeee\",\"color1\":\"#aa0000\",\"color2\":\"#00aa00\",\"color3\":\"#aaaa00\",\"color4\":\"#0000aa\",\"color5\":\"#aa00aa\",\"color6\":\"#00aaaa\"},{\"name\":\"MissingFile\",\"file\":\"themes/missing.conf\"}]"
+                        .as_bytes(),
+                )
+                .expect("write json");
+            writer
+                .start_file("themes/fast.conf", options)
+                .expect("start fast");
+            writer
+                .write_all(b"background #111111\nforeground #eeeeee\n")
+                .expect("write fast");
+            writer.finish().expect("finish");
+        }
+
+        let lookup = read_kitty_archive_index_with_detail(
+            Cursor::new(&zip_bytes),
+            ArchiveIndexDetail::LookupOnly,
+        )
+        .expect("lookup index");
+        assert_eq!(lookup.len(), 1);
+        assert_eq!(lookup[0].name, "Fast");
+        assert!(lookup[0].metadata.preview.is_some());
+
+        // Test fallback .conf scan without themes.json and invalid UTF-8 / directory rejection.
+        let mut fallback_bytes = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(Cursor::new(&mut fallback_bytes));
+            let options = zip::write::SimpleFileOptions::default();
+            writer.add_directory("themes/", options).expect("dir");
+            writer
+                .start_file("themes/my_theme.conf", options)
+                .expect("start conf");
+            writer
+                .write_all(
+                    "\u{feff}## name: Header Name\n## author: Ada\n## license: MIT\nbackground #ffffff\n"
+                        .as_bytes(),
+                )
+                .expect("write conf");
+            writer
+                .start_file("themes/bad_utf8.conf", options)
+                .expect("start bad utf8");
+            writer.write_all(&[0xff, 0xfe]).expect("write bad utf8");
+            writer.finish().expect("finish");
+        }
+
+        let scanned =
+            read_kitty_archive_index(Cursor::new(&fallback_bytes)).expect("scan fallback");
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].name, "Header Name");
+        assert_eq!(scanned[0].metadata.author.as_deref(), Some("Ada"));
+        assert_eq!(scanned[0].metadata.license.as_deref(), Some("MIT"));
+        assert_eq!(scanned[0].metadata.mode, Some(ResolvedWindowMode::Light));
+
+        assert!(read_kitty_archive_theme(Cursor::new(&fallback_bytes), "themes/").is_err());
+        assert!(
+            read_kitty_archive_theme(Cursor::new(&fallback_bytes), "themes/bad_utf8.conf").is_err()
+        );
+
+        let header = parse_kitty_header_metadata(
+            "\u{feff}## name: First\n## name: Second\n## malformed_no_colon\n## author:  Alice \n",
+        );
+        assert_eq!(header.name.as_deref(), Some("First"));
+        assert_eq!(header.author.as_deref(), Some("Alice"));
+    }
+
+    #[test]
+    fn listing_sanitizes_control_and_bidi_chars_and_handles_edge_cases() {
+        assert_eq!(format_theme_list(&[]), "");
+
+        let themes = vec![
+            DiscoveredTheme {
+                name: String::from("Evil\x1b[31mName\nLine\u{202E}Two"),
+                source: ThemeSource::DirectFile(PathBuf::from("/tmp/evil\x1b.conf")),
+                metadata: ThemeMetadata {
+                    author: Some(String::from(
+                        "Ada\tLovelace\x1b[2J and a very long attribution",
+                    )),
+                    license: Some(String::from("MIT\x07")),
+                    mode: None,
+                    preview: None,
+                },
+            },
+            DiscoveredTheme {
+                name: String::from("Minimal"),
+                source: ThemeSource::Bundled,
+                metadata: ThemeMetadata {
+                    author: Some(String::from("日本語ユーザー長すぎる名前テスト")),
+                    license: None,
+                    mode: Some(ResolvedWindowMode::Dark),
+                    preview: None,
+                },
+            },
+        ];
+
+        let plain = format_theme_list_with_style(&themes, ThemeListStyle::Plain);
+        assert!(!plain.contains('\x1b'), "{plain}");
+        assert!(!plain.contains('\u{202E}'), "{plain}");
+        assert!(!plain.contains('\x07'), "{plain}");
+        assert!(plain.contains("Evil[31mName LineTwo"), "{plain}");
+        assert!(plain.contains("(/tmp/evil.conf)"), "{plain}");
+        assert!(plain.contains('…'), "{plain}");
+
+        let ansi = format_theme_list_with_style(&themes, ThemeListStyle::AnsiColor);
+        assert!(!ansi.contains("\x1b[31m"), "{ansi}");
+        assert!(!ansi.contains("\x1b[2J"), "{ansi}");
+        assert!(!ansi.contains('\u{202E}'), "{ansi}");
+        assert!(ansi.contains("(/tmp/evil.conf)"), "{ansi}");
+        assert!(ansi.contains("           "), "{ansi}");
+    }
+
+    #[test]
+    fn load_and_list_enforce_six_tier_precedence_and_first_wins_consistency() {
+        use std::io::Write as _;
+
+        let temp_dir = TempDir::new().expect("temp dir");
+        let kitty_dir = temp_dir.path().join("kitty_dir");
+        let cache_zip = temp_dir.path().join("kitty-themes.zip");
+        fs::create_dir_all(&kitty_dir).expect("create kitty dir");
+
+        // Same-tier duplicate display name: alphabetically first file (`a_first.conf`) must win
+        // in both load_theme_from and list_themes_from.
+        fs::write(
+            kitty_dir.join("a_first.conf"),
+            "## name: DupName\n## author: First\nbackground #112233\n",
+        )
+        .expect("write first");
+        fs::write(
+            kitty_dir.join("b_second.conf"),
+            "## name: DupName\n## author: Second\nbackground #445566\n",
+        )
+        .expect("write second");
+
+        {
+            let file = fs::File::create(&cache_zip).expect("create cache zip");
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            writer
+                .start_file("themes.json", options)
+                .expect("start themes.json");
+            writer
+                .write_all(
+                    br#"[
+                        {"name": "default-dark", "file": "themes/override_builtin.conf", "author": "Cache"},
+                        {"name": "Tokyo Night", "file": "themes/tokyo_cached.conf", "author": "Cached"}
+                    ]"#,
+                )
+                .expect("write json");
+            writer
+                .start_file("themes/override_builtin.conf", options)
+                .expect("start override");
+            writer
+                .write_all(b"background #010203\n")
+                .expect("write override");
+            writer
+                .start_file("themes/tokyo_cached.conf", options)
+                .expect("start tokyo");
+            writer
+                .write_all(b"background #040506\n")
+                .expect("write tokyo");
+            writer.finish().expect("finish");
+        }
+
+        let with_cache = ThemeSearchDirs {
+            snaptty_themes_dir: None,
+            kitty_themes_dir: Some(kitty_dir),
+            kitty_cache_archive: Some(cache_zip),
+        };
+
+        let dup_loaded = load_theme_from("dupname", &with_cache).expect("dup loads");
+        assert_eq!(
+            dup_loaded.palette.background,
+            RgbColor::new(0x11, 0x22, 0x33)
+        );
+        let listed_with_cache = list_themes_from(&with_cache);
+        let dup_listed = listed_with_cache
+            .iter()
+            .find(|entry| entry.name == "DupName")
+            .expect("dup listed");
+        assert_eq!(dup_listed.metadata.author.as_deref(), Some("First"));
+
+        // KittyCache > Bundled and KittyCache > BundledKitty.
+        let cached_builtin = load_theme_from("default-dark", &with_cache).expect("cached wins");
+        assert!(matches!(cached_builtin.source, ThemeSource::KittyCache(_)));
+        assert_eq!(
+            cached_builtin.palette.background,
+            RgbColor::new(0x01, 0x02, 0x03)
+        );
+        let cached_tokyo = load_theme_from("tokyo-night", &with_cache).expect("cached tokyo");
+        assert!(matches!(cached_tokyo.source, ThemeSource::KittyCache(_)));
+
+        // Without cache, Bundled > BundledKitty and BundledKitty loads Tokyo Night.
+        let without_cache = ThemeSearchDirs::default();
+        let builtin_dark = load_theme_from("default-dark", &without_cache).expect("builtin wins");
+        assert_eq!(builtin_dark.source, ThemeSource::Bundled);
+        let bundled_tokyo = load_theme_from("tokyo-night", &without_cache).expect("bundled tokyo");
+        assert_eq!(bundled_tokyo.source, ThemeSource::BundledKitty);
     }
 }
