@@ -203,6 +203,20 @@ fn write_titlebar_interior(output: &mut String, chrome: &WindowChrome) {
             debug_assert_eq!(button_index, 3);
             write_fg_bg(output, title_fg, titlebar_bg, " ");
         }
+        WindowTheme::Teletype => {
+            if let TitlebarLayout::TeletypeBezel(spec) = &chrome.titlebar {
+                // 1 + 1 + 1 + 2 + 9 + 1 + 8 = 23 visible cells.
+                write_fg_bg(output, title_fg, titlebar_bg, " ");
+                write_fg_bg(output, spec.groove_color, titlebar_bg, "┆");
+                write_fg_bg(output, spec.led_color, titlebar_bg, "●");
+                write_fg_bg(output, title_fg, titlebar_bg, "  ");
+                write_fg_bg(output, title_fg, spec.nameplate_fill, " snaptty ");
+                write_fg_bg(output, title_fg, titlebar_bg, " ");
+                write_bold_fg_bg(output, spec.brand_text_color, titlebar_bg, "SNAPTTY ");
+            } else {
+                write_fg_bg(output, title_fg, titlebar_bg, "        snaptty        ");
+            }
+        }
     }
 }
 
@@ -223,8 +237,14 @@ fn write_terminal_body_interior(
 fn write_metadata_summary(output: &mut String, chrome: &WindowChrome) {
     let title_label = match (&chrome.titlebar, chrome.title_alignment) {
         (TitlebarLayout::WindowsTabStrip(_), _) => "left tab",
-        (TitlebarLayout::Standard { .. }, TitleAlignment::Centered) => "centered",
-        (TitlebarLayout::Standard { .. }, TitleAlignment::Left) => "left",
+        (
+            TitlebarLayout::Standard { .. } | TitlebarLayout::TeletypeBezel(_),
+            TitleAlignment::Centered,
+        ) => "centered",
+        (
+            TitlebarLayout::Standard { .. } | TitlebarLayout::TeletypeBezel(_),
+            TitleAlignment::Left,
+        ) => "left",
     };
 
     let controls_label = match chrome.control_alignment {

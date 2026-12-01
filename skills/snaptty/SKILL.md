@@ -84,7 +84,7 @@ snaptty --ignore-exit-code --json -o failure.png -- cargo test failing_case
   snaptty --list-themes --json
   snaptty --list-window-themes --json
   ```
-- **Window chrome**: `--window-theme` supports `generic` (default, centered title, no buttons), `macos` (traffic lights), `windows` (tab strip and caption controls), and `linux` (GNOME/Adwaita headerbar).
+- **Window chrome**: `--window-theme` supports `generic` (default, centered title, no buttons), `macos` (traffic lights), `windows` (tab strip and caption controls), `linux` (GNOME/Adwaita headerbar), and `teletype` (tactile matte hardware bezel with recessed screen well and `SNAPTTY` branding).
 - **Light/dark pairing**: `--window-mode auto` (the default) automatically selects light or dark window chrome to match the color theme's background luminance; force a variant with `--window-mode light` or `--window-mode dark`.
 - **Prompt and title hygiene**:
   - Use `--no-prompt` when the command string is noisy or already shown in surrounding prose.

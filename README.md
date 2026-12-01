@@ -134,6 +134,14 @@ snaptty --window-theme linux --theme "Gruvbox Dark" --background "linear-gradien
 
 ![linux window theme with Gruvbox Dark color theme](https://raw.githubusercontent.com/rburmorrison/snaptty/main/docs/images/theme-linux-gruvbox-dark.png)
 
+### `teletype` + Solarized Light
+
+```bash
+snaptty --window-theme teletype --theme "Solarized Light" --background "linear-gradient(135deg, #667eea, #764ba2)" --max-rows 14 --output theme-teletype-solarized-light.png -- snaptty --list-themes
+```
+
+![teletype window theme with Solarized Light color theme](https://raw.githubusercontent.com/rburmorrison/snaptty/main/docs/images/theme-teletype-solarized-light.png)
+
 ## License and Acknowledgements
 
 `snaptty` is licensed under the [GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](https://github.com/rburmorrison/snaptty/blob/main/LICENSE).

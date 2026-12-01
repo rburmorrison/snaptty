@@ -5,7 +5,7 @@
 # Color theme name (bundled or discovered Kitty .conf) or path to a .conf file
 # theme = "default-dark"
 
-# Window chrome theme: "generic", "macos", "windows", "linux"
+# Window chrome theme: "generic", "macos", "windows", "linux", "teletype"
 # window_theme = "generic"
 
 # Window chrome variant: "auto" (matches theme luminance), "light", "dark"

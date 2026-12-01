@@ -42,6 +42,7 @@ Within each tier, name matching resolves in order:
 | `macos` | macOS terminal style with traffic-light controls | Centered | Left |
 | `windows` | Windows Terminal style with active tab strip and caption controls | Left tab | Right |
 | `linux` | GNOME / Adwaita style headerbar with circular buttons | Centered | Right |
+| `teletype` | Tactile matte hardware bezel with recessed screen well and `SNAPTTY` branding | Centered | None |
 
 `--window-mode` accepts `auto` (default — selects `light` or `dark` chrome from the color theme's background luminance), `light`, or `dark`.
 

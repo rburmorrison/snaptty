@@ -720,7 +720,7 @@ mod tests {
         assert_eq!(window_json["window_themes"][0]["available"], true);
         assert_eq!(
             window_json["window_themes"].as_array().map(Vec::len),
-            Some(4)
+            Some(5)
         );
     }
 }

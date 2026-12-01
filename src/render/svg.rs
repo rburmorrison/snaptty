@@ -6,8 +6,9 @@ use crate::background::{CanvasLayout, CanvasStyle, ResolvedBackdrop, RgbaColor};
 use crate::terminal::{PositionedCell, TerminalDocument};
 use crate::theme::{ColorTheme, RgbColor};
 use crate::window::{
-    ControlAlignment, ControlHorizontalAnchor, ShadowSpec, TitleAlignment, TitlebarLayout,
-    WindowChrome, WindowControlGlyph, WindowControlShape, WindowFrameLayout, WindowsTabStripSpec,
+    ControlAlignment, ControlHorizontalAnchor, ShadowSpec, TeletypeBezelSpec, TitleAlignment,
+    TitlebarLayout, WindowChrome, WindowControlGlyph, WindowControlShape, WindowFrameLayout,
+    WindowsTabStripSpec,
 };
 
 use super::box_drawing::{BoxDrawingBatch, box_or_block_char};
@@ -215,6 +216,12 @@ fn emit_window_shadow(
     }
 
     let radius = fmt_num(chrome.metrics.corner_radius_pixels);
+    let shadow_fill = match chrome.titlebar {
+        TitlebarLayout::TeletypeBezel(_) => chrome.colors.titlebar_background,
+        TitlebarLayout::Standard { .. } | TitlebarLayout::WindowsTabStrip(_) => {
+            chrome.colors.terminal_background
+        }
+    };
     let _ = writeln!(
         xml,
         "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{radius}\" ry=\"{radius}\" fill=\"{}\" filter=\"url(#window-shadow)\"/>",
@@ -222,7 +229,7 @@ fn emit_window_shadow(
         fmt_num(canvas.window_origin_y_pixels),
         fmt_num(frame.frame_width_pixels),
         fmt_num(frame.frame_height_pixels),
-        chrome.colors.terminal_background.to_hex(),
+        shadow_fill.to_hex(),
     );
 }
 
@@ -247,66 +254,36 @@ fn emit_clipped_window(
     let win_w = frame.frame_width_pixels;
     let win_h = frame.frame_height_pixels;
     let titlebar_h = chrome.metrics.titlebar_height_pixels;
+    let viewport_x = win_x + frame.viewport_origin_x_pixels;
+    let viewport_y = win_y + frame.viewport_origin_y_pixels;
+    let font_family_attr = escape_xml_attr(&font_stack.to_css_font_family());
+
+    if let TitlebarLayout::TeletypeBezel(spec) = &chrome.titlebar {
+        emit_teletype_window(
+            xml,
+            document,
+            theme,
+            chrome,
+            spec,
+            win_x,
+            win_y,
+            win_w,
+            win_h,
+            titlebar_h,
+            viewport_x,
+            viewport_y,
+            metrics,
+            font_stack,
+            &font_family_attr,
+        );
+        xml.push_str("  </g>\n");
+        return;
+    }
 
     if titlebar_h > 0.0 {
-        let _ = writeln!(
-            xml,
-            "    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\"/>",
-            fmt_num(win_x),
-            fmt_num(win_y),
-            fmt_num(win_w),
-            fmt_num(titlebar_h),
-            chrome.colors.titlebar_background.to_hex(),
+        emit_standard_or_tabbed_titlebar(
+            xml, document, chrome, frame, metrics, font_stack, win_x, win_y, win_w, titlebar_h,
         );
-
-        match &chrome.titlebar {
-            TitlebarLayout::Standard {
-                title_font_weight,
-                title_horizontal_clearance_pixels,
-            } => {
-                emit_full_width_titlebar_divider(
-                    xml,
-                    win_x,
-                    win_y + titlebar_h,
-                    win_w,
-                    chrome.colors.titlebar_divider,
-                );
-                emit_window_controls(xml, win_x, win_y, win_w, chrome);
-
-                if let Some(title) = document.title.as_deref() {
-                    emit_standard_window_title(
-                        xml,
-                        title,
-                        win_x,
-                        win_y,
-                        chrome,
-                        frame,
-                        metrics,
-                        font_stack,
-                        *title_font_weight,
-                        *title_horizontal_clearance_pixels,
-                    );
-                }
-            }
-            TitlebarLayout::WindowsTabStrip(spec) => {
-                if let Some(title) = document.title.as_deref().filter(|text| !text.is_empty()) {
-                    emit_windows_active_tab(
-                        xml, title, win_x, win_y, win_w, titlebar_h, chrome, spec, metrics,
-                        font_stack,
-                    );
-                } else {
-                    emit_full_width_titlebar_divider(
-                        xml,
-                        win_x,
-                        win_y + titlebar_h,
-                        win_w,
-                        chrome.colors.titlebar_divider,
-                    );
-                }
-
-                emit_window_controls(xml, win_x, win_y, win_w, chrome);
-            }
-        }
     }
 
     let body_height = (win_h - titlebar_h).max(0.0);
@@ -320,10 +297,6 @@ fn emit_clipped_window(
         chrome.colors.terminal_background.to_hex(),
     );
 
-    let viewport_x = win_x + frame.viewport_origin_x_pixels;
-    let viewport_y = win_y + frame.viewport_origin_y_pixels;
-    let font_family_attr = escape_xml_attr(&font_stack.to_css_font_family());
-
     emit_terminal_rows(
         xml,
         document,
@@ -335,6 +308,82 @@ fn emit_clipped_window(
     );
 
     xml.push_str("  </g>\n");
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "titlebar emission needs document title, chrome, frame, metrics, font stack, and bounds"
+)]
+fn emit_standard_or_tabbed_titlebar(
+    xml: &mut String,
+    document: &TerminalDocument,
+    chrome: &WindowChrome,
+    frame: WindowFrameLayout,
+    metrics: CellMetrics,
+    font_stack: &SvgFontStack,
+    win_x: f64,
+    win_y: f64,
+    win_w: f64,
+    titlebar_h: f64,
+) {
+    let _ = writeln!(
+        xml,
+        "    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\"/>",
+        fmt_num(win_x),
+        fmt_num(win_y),
+        fmt_num(win_w),
+        fmt_num(titlebar_h),
+        chrome.colors.titlebar_background.to_hex(),
+    );
+
+    match &chrome.titlebar {
+        TitlebarLayout::Standard {
+            title_font_weight,
+            title_horizontal_clearance_pixels,
+        } => {
+            emit_full_width_titlebar_divider(
+                xml,
+                win_x,
+                win_y + titlebar_h,
+                win_w,
+                chrome.colors.titlebar_divider,
+            );
+            emit_window_controls(xml, win_x, win_y, win_w, chrome);
+
+            if let Some(title) = document.title.as_deref() {
+                emit_standard_window_title(
+                    xml,
+                    title,
+                    win_x,
+                    win_y,
+                    chrome,
+                    frame,
+                    metrics,
+                    font_stack,
+                    *title_font_weight,
+                    *title_horizontal_clearance_pixels,
+                );
+            }
+        }
+        TitlebarLayout::WindowsTabStrip(spec) => {
+            if let Some(title) = document.title.as_deref().filter(|text| !text.is_empty()) {
+                emit_windows_active_tab(
+                    xml, title, win_x, win_y, win_w, titlebar_h, chrome, spec, metrics, font_stack,
+                );
+            } else {
+                emit_full_width_titlebar_divider(
+                    xml,
+                    win_x,
+                    win_y + titlebar_h,
+                    win_w,
+                    chrome.colors.titlebar_divider,
+                );
+            }
+
+            emit_window_controls(xml, win_x, win_y, win_w, chrome);
+        }
+        TitlebarLayout::TeletypeBezel(_) => unreachable!("handled before standard titlebar"),
+    }
 }
 
 fn emit_full_width_titlebar_divider(
@@ -855,6 +904,269 @@ fn emit_windows_strip_accessory(
         fmt_num(icon_cy + 2.0),
         fmt_num(chev_cx + 3.5),
         fmt_num(icon_cy - 1.5),
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "teletype hardware bezel renders chassis, header details, recessed well, and terminal rows together"
+)]
+fn emit_teletype_window(
+    xml: &mut String,
+    document: &TerminalDocument,
+    theme: &ColorTheme,
+    chrome: &WindowChrome,
+    spec: &TeletypeBezelSpec,
+    win_x: f64,
+    win_y: f64,
+    win_w: f64,
+    win_h: f64,
+    titlebar_h: f64,
+    viewport_x: f64,
+    viewport_y: f64,
+    metrics: CellMetrics,
+    font_stack: &SvgFontStack,
+    font_family_attr: &str,
+) {
+    let _ = writeln!(
+        xml,
+        "    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\"/>",
+        fmt_num(win_x),
+        fmt_num(win_y),
+        fmt_num(win_w),
+        fmt_num(win_h),
+        chrome.colors.titlebar_background.to_hex(),
+    );
+
+    emit_teletype_louvers_and_led(xml, win_x, win_y, spec);
+    emit_teletype_nameplate(
+        xml,
+        document.title.as_deref(),
+        win_x,
+        win_y,
+        win_w,
+        chrome,
+        spec,
+        metrics,
+        font_stack,
+    );
+    emit_teletype_brand_and_keycap(xml, win_x, win_y, win_w, spec, font_family_attr);
+
+    let well_x = win_x + spec.bezel_thickness_pixels;
+    let well_y = win_y + titlebar_h;
+    let well_w = 2.0_f64
+        .mul_add(-spec.bezel_thickness_pixels, win_w)
+        .max(0.0);
+    let well_h = (win_h - titlebar_h - spec.bezel_thickness_pixels).max(0.0);
+    let well_r = fmt_num(spec.well_corner_radius_pixels);
+
+    let _ = writeln!(
+        xml,
+        "    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{well_r}\" ry=\"{well_r}\" fill=\"{}\"/>",
+        fmt_num(well_x),
+        fmt_num(well_y),
+        fmt_num(well_w),
+        fmt_num(well_h),
+        chrome.colors.terminal_background.to_hex(),
+    );
+
+    let _ = writeln!(
+        xml,
+        "    <defs><clipPath id=\"teletype-well-clip\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{well_r}\" ry=\"{well_r}\"/></clipPath></defs>",
+        fmt_num(well_x),
+        fmt_num(well_y),
+        fmt_num(well_w),
+        fmt_num(well_h),
+    );
+
+    xml.push_str("    <g clip-path=\"url(#teletype-well-clip)\">\n");
+    emit_terminal_rows(
+        xml,
+        document,
+        theme,
+        viewport_x,
+        viewport_y,
+        metrics,
+        font_family_attr,
+    );
+    let shadow_y = fmt_num(well_y + 1.0);
+    let _ = writeln!(
+        xml,
+        "      <path d=\"M{} {shadow_y} H{}\" stroke=\"#000000\" stroke-opacity=\"{}\" stroke-width=\"1.5\"/>",
+        fmt_num(well_x + 5.0),
+        fmt_num(well_x + well_w - 5.0),
+        fmt_num(spec.well_top_shadow_opacity),
+    );
+    xml.push_str("    </g>\n");
+
+    let _ = writeln!(
+        xml,
+        "    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{well_r}\" ry=\"{well_r}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1\"/>",
+        fmt_num(well_x),
+        fmt_num(well_y),
+        fmt_num(well_w),
+        fmt_num(well_h),
+        spec.well_border_color.to_hex(),
+    );
+}
+
+fn emit_teletype_louvers_and_led(
+    xml: &mut String,
+    win_x: f64,
+    win_y: f64,
+    spec: &TeletypeBezelSpec,
+) {
+    let groove_hex = spec.groove_color.to_hex();
+    let louver_x = win_x + 18.0;
+    let louver_y = fmt_num(win_y + 15.0);
+
+    for idx in 0..4 {
+        let slot_x = f64::from(idx).mul_add(5.5, louver_x);
+        let _ = writeln!(
+            xml,
+            "    <rect x=\"{}\" y=\"{louver_y}\" width=\"2.5\" height=\"12\" rx=\"1.25\" fill=\"{groove_hex}\"/>",
+            fmt_num(slot_x),
+        );
+    }
+
+    let led_center_x = fmt_num(louver_x + 31.0);
+    let led_center_y = fmt_num(win_y + 21.0);
+    let _ = writeln!(
+        xml,
+        "    <circle cx=\"{led_center_x}\" cy=\"{led_center_y}\" r=\"5.2\" fill=\"{groove_hex}\"/>"
+    );
+    let _ = writeln!(
+        xml,
+        "    <circle cx=\"{led_center_x}\" cy=\"{led_center_y}\" r=\"3.6\" fill=\"{}\"/>",
+        spec.led_color.to_hex(),
+    );
+    let _ = writeln!(
+        xml,
+        "    <circle cx=\"{}\" cy=\"{}\" r=\"1\" fill=\"#ffffff\" fill-opacity=\"0.82\"/>",
+        fmt_num(louver_x + 29.9),
+        fmt_num(win_y + 19.9),
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "teletype nameplate layout derives pill width and title clipping from header geometry"
+)]
+fn emit_teletype_nameplate(
+    xml: &mut String,
+    title: Option<&str>,
+    win_x: f64,
+    win_y: f64,
+    win_w: f64,
+    chrome: &WindowChrome,
+    spec: &TeletypeBezelSpec,
+    metrics: CellMetrics,
+    font_stack: &SvgFontStack,
+) {
+    let Some(title) = title.filter(|text| !text.is_empty()) else {
+        let groove_hex = spec.groove_color.to_hex();
+        let center_x = win_w.mul_add(0.5, win_x);
+        let top_y = fmt_num(win_y + 19.0);
+        let bottom_y = fmt_num(win_y + 23.0);
+        let _ = writeln!(
+            xml,
+            "    <line x1=\"{}\" y1=\"{top_y}\" x2=\"{}\" y2=\"{top_y}\" stroke=\"{groove_hex}\" stroke-width=\"1.4\" stroke-linecap=\"round\"/>",
+            fmt_num(center_x - 44.0),
+            fmt_num(center_x + 44.0),
+        );
+        let _ = writeln!(
+            xml,
+            "    <line x1=\"{}\" y1=\"{bottom_y}\" x2=\"{}\" y2=\"{bottom_y}\" stroke=\"{groove_hex}\" stroke-width=\"1.4\" stroke-linecap=\"round\"/>",
+            fmt_num(center_x - 28.0),
+            fmt_num(center_x + 28.0),
+        );
+        return;
+    };
+
+    let max_plate_w = 2.0_f64
+        .mul_add(-spec.header_side_clearance_pixels, win_w)
+        .max(0.0)
+        .min(spec.nameplate_max_width_pixels);
+    if max_plate_w < 48.0 {
+        return;
+    }
+
+    let title_font_size = (metrics.font_size_pixels * 0.86).clamp(11.0, 12.5);
+    let char_width = title_font_size * TITLE_CHAR_WIDTH_RATIO;
+    let desired_w = usize_to_f64(title.width()).mul_add(char_width, 28.0);
+    let min_plate_w = spec.nameplate_min_width_pixels.min(max_plate_w);
+    let plate_w = desired_w.clamp(min_plate_w, max_plate_w);
+    let plate_x = (win_w - plate_w).mul_add(0.5, win_x);
+    let plate_y = win_y + 9.0;
+
+    let _ = writeln!(
+        xml,
+        "    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"24\" rx=\"4\" fill=\"{}\" stroke=\"{}\" stroke-width=\"0.9\"/>",
+        fmt_num(plate_x),
+        fmt_num(plate_y),
+        fmt_num(plate_w),
+        spec.nameplate_fill.to_hex(),
+        spec.nameplate_border.to_hex(),
+    );
+
+    let text_avail = (plate_w - 20.0).max(0.0);
+    let max_columns = usize_from_f64_floor(text_avail / char_width);
+    if max_columns == 0 {
+        return;
+    }
+
+    let display_title = truncate_to_display_columns(title, max_columns);
+    if display_title.is_empty() {
+        return;
+    }
+
+    emit_inline_title_clip(xml, plate_x + 8.0, plate_y, (plate_w - 16.0).max(0.0), 24.0);
+    let baseline_y = title_font_size.mul_add(0.35, plate_y + 12.0);
+    let _ = writeln!(
+        xml,
+        "    <text x=\"{}\" y=\"{}\" clip-path=\"url(#window-title-clip)\" text-anchor=\"middle\" font-family=\"{}\" font-size=\"{}\" font-weight=\"600\" fill=\"{}\">{}</text>",
+        fmt_num(plate_w.mul_add(0.5, plate_x)),
+        fmt_num(baseline_y),
+        escape_xml_attr(&font_stack.to_css_font_family()),
+        fmt_num(title_font_size),
+        chrome.colors.title_text.to_hex(),
+        escape_xml_text(&display_title),
+    );
+}
+
+fn emit_teletype_brand_and_keycap(
+    xml: &mut String,
+    win_x: f64,
+    win_y: f64,
+    win_w: f64,
+    spec: &TeletypeBezelSpec,
+    font_family_attr: &str,
+) {
+    let key_x = win_x + win_w - 32.0;
+    let key_y = win_y + 14.0;
+
+    let _ = writeln!(
+        xml,
+        "    <text x=\"{}\" y=\"{}\" text-anchor=\"end\" font-family=\"{font_family_attr}\" font-size=\"9.5\" font-weight=\"700\" letter-spacing=\"0.9\" fill=\"{}\" fill-opacity=\"0.88\">SNAPTTY</text>",
+        fmt_num(key_x - 8.0),
+        fmt_num(win_y + 24.5),
+        spec.brand_text_color.to_hex(),
+    );
+    let _ = writeln!(
+        xml,
+        "    <rect x=\"{}\" y=\"{}\" width=\"14\" height=\"14\" rx=\"3\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
+        fmt_num(key_x),
+        fmt_num(key_y),
+        spec.keycap_base_fill.to_hex(),
+        spec.nameplate_border.to_hex(),
+    );
+    let _ = writeln!(
+        xml,
+        "    <rect x=\"{}\" y=\"{}\" width=\"8.8\" height=\"7\" rx=\"1.5\" fill=\"{}\" stroke=\"{}\" stroke-width=\"0.85\" stroke-opacity=\"0.82\"/>",
+        fmt_num(key_x + 2.6),
+        fmt_num(key_y + 2.2),
+        spec.keycap_top_fill.to_hex(),
+        spec.keycap_top_stroke.to_hex(),
     );
 }
 
@@ -1867,5 +2179,66 @@ mod tests {
         assert!(rendered.xml.contains("r=\"11.5\""));
         assert!(rendered.xml.contains("font-weight=\"700\""));
         assert!(rendered.xml.contains("id=\"window-title-clip\""));
+    }
+
+    #[test]
+    fn renders_teletype_hardware_bezel_with_snaptty_branding_and_no_title_grooves() {
+        let theme = load_theme("default-dark").expect("bundled dark theme loads");
+        let chrome = resolve_window_chrome(WindowTheme::Teletype, WindowMode::Auto, &theme.palette)
+            .expect("teletype dark chrome resolves");
+        let canvas = resolve_canvas_style(&BackgroundSpec::Transparent, 0, false, &chrome);
+
+        let titled_doc = TerminalDocument {
+            columns: 52,
+            prompt_rows: Vec::new(),
+            output_rows: vec![TerminalRow::empty()],
+            truncated_row_count: 0,
+            title: Some(String::from("snaptty --list-themes")),
+        };
+
+        let first = build_svg(
+            &titled_doc,
+            &theme.palette,
+            &chrome,
+            &canvas,
+            default_metrics(),
+            &SvgFontStack::new("JetBrains Mono"),
+        );
+        let second = build_svg(
+            &titled_doc,
+            &theme.palette,
+            &chrome,
+            &canvas,
+            default_metrics(),
+            &SvgFontStack::new("JetBrains Mono"),
+        );
+
+        assert_eq!(first.xml, second.xml);
+        assert!(first.xml.contains("id=\"teletype-well-clip\""));
+        assert!(first.xml.contains(">SNAPTTY</text>"));
+        assert!(first.xml.contains("id=\"window-title-clip\""));
+        assert!(first.xml.contains("rx=\"14\" ry=\"14\""));
+
+        let untitled_doc = TerminalDocument {
+            title: None,
+            ..titled_doc
+        };
+        let untitled = build_svg(
+            &untitled_doc,
+            &theme.palette,
+            &chrome,
+            &canvas,
+            default_metrics(),
+            &SvgFontStack::new("JetBrains Mono"),
+        );
+
+        assert!(!untitled.xml.contains("id=\"window-title-clip\""));
+        assert!(untitled.xml.contains("id=\"teletype-well-clip\""));
+        assert!(untitled.xml.contains(">SNAPTTY</text>"));
+        assert!(
+            untitled
+                .xml
+                .contains("stroke-width=\"1.4\" stroke-linecap=\"round\"")
+        );
     }
 }

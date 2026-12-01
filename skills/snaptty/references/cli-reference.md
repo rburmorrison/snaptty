@@ -57,7 +57,7 @@ snaptty [OPTIONS] [--] [COMMAND...]
 
 | Flag | Value / Syntax | Default | Conflicts & Notes |
 | :--- | :--- | :--- | :--- |
-| `--window-theme <NAME>` | `generic` \| `macos` \| `windows` \| `linux` | `generic` | Window chrome frame style |
+| `--window-theme <NAME>` | `generic` \| `macos` \| `windows` \| `linux` \| `teletype` | `generic` | Window chrome frame style |
 | `--window-mode <MODE>` | `auto` \| `light` \| `dark` | `auto` | `auto` derives light/dark chrome from theme background luminance |
 | `--theme <NAME_OR_PATH>` | Theme name or `.conf` path | `default-dark` | Cannot be empty or whitespace |
 | `--background <SPEC>` | `transparent`, hex color, or `linear-gradient(...)` | `transparent` | Outer canvas backdrop. Conflicts with `--no-background` |
@@ -98,7 +98,7 @@ snaptty [OPTIONS] [--] [COMMAND...]
 | Key | Type | Built-in Default |
 | :--- | :--- | :--- |
 | `theme` | string | `"default-dark"` |
-| `window_theme` | `"generic"` \| `"macos"` \| `"windows"` \| `"linux"` | `"generic"` |
+| `window_theme` | `"generic"` \| `"macos"` \| `"windows"` \| `"linux"` \| `"teletype"` | `"generic"` |
 | `window_mode` | `"auto"` \| `"light"` \| `"dark"` | `"auto"` |
 | `max_rows` | non-zero integer (`u16`) | `40` |
 | `max_columns` | non-zero integer (`u16`) | `100` |

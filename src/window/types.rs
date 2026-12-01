@@ -6,7 +6,7 @@ use crate::theme::{ResolvedWindowMode, RgbColor};
 pub struct WindowThemeInfo {
     /// Strongly typed CLI/config theme variant.
     pub theme: WindowTheme,
-    /// CLI name (`generic`, `macos`, `windows`, `linux`).
+    /// CLI name (`generic`, `macos`, `windows`, `linux`, `teletype`).
     pub name: &'static str,
     /// Short human-readable summary of the chrome style.
     pub description: &'static str,
@@ -137,6 +137,41 @@ pub struct WindowsTabStripSpec {
     pub caption_controls_width_pixels: f64,
 }
 
+/// Geometry and color specification for a tactile hardware bezel chrome frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TeletypeBezelSpec {
+    /// Outer matte bezel thickness on the left, right, and bottom edges in logical pixels.
+    pub bezel_thickness_pixels: f64,
+    /// Corner radius of the recessed terminal display well in logical pixels.
+    pub well_corner_radius_pixels: f64,
+    /// Recessed groove fill color used for acoustic louvers, LED collar, and untitled grooves.
+    pub groove_color: RgbColor,
+    /// Power indicator LED jewel fill color.
+    pub led_color: RgbColor,
+    /// Hairline border stroke surrounding the recessed terminal display well.
+    pub well_border_color: RgbColor,
+    /// Opacity of the inner top-lip shadow inside the recessed display well in `0.0..=1.0`.
+    pub well_top_shadow_opacity: f64,
+    /// Background fill color of the centered title nameplate pill.
+    pub nameplate_fill: RgbColor,
+    /// Border stroke color of the centered title nameplate pill and keycap base.
+    pub nameplate_border: RgbColor,
+    /// Silk-screened `SNAPTTY` brand label color.
+    pub brand_text_color: RgbColor,
+    /// Outer keycap detent base fill color.
+    pub keycap_base_fill: RgbColor,
+    /// Raised keycap top face fill color.
+    pub keycap_top_fill: RgbColor,
+    /// Raised keycap top face border stroke color.
+    pub keycap_top_stroke: RgbColor,
+    /// Minimum centered nameplate pill width in logical pixels on standard-width windows.
+    pub nameplate_min_width_pixels: f64,
+    /// Maximum centered nameplate pill width in logical pixels before truncating with an ellipsis.
+    pub nameplate_max_width_pixels: f64,
+    /// Horizontal width reserved on each side of the centered nameplate pill in logical pixels.
+    pub header_side_clearance_pixels: f64,
+}
+
 /// Titlebar rendering layout for a window chrome theme.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TitlebarLayout {
@@ -149,6 +184,8 @@ pub enum TitlebarLayout {
     },
     /// Windows Terminal tab strip featuring an active tab when a title is visible.
     WindowsTabStrip(WindowsTabStripSpec),
+    /// Tactile hardware bezel wrapping a recessed terminal display well.
+    TeletypeBezel(TeletypeBezelSpec),
 }
 
 /// Drop shadow parameters applied beneath the outer window frame.

@@ -44,6 +44,8 @@ pub enum WindowTheme {
     Windows,
     /// GNOME / Adwaita style headerbar.
     Linux,
+    /// Tactile matte hardware bezel with recessed terminal well and SNAPTTY branding.
+    Teletype,
 }
 
 /// Window chrome color mode selection.

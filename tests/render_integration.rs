@@ -210,70 +210,20 @@ fn cli_reports_clear_error_for_missing_font() {
     assert!(!out_path.exists());
 }
 
-#[test]
-fn cli_renders_platform_window_themes_as_valid_svgs_and_pngs() {
+fn assert_distinct_window_theme_renders(cases: &[(&str, &[&str])]) {
     let temp_dir = tempfile::tempdir().expect("create temp dir");
     let mut rendered_pngs: Vec<(&str, Vec<u8>)> = Vec::new();
 
-    for (label, args) in [
-        (
-            "macos-dark",
-            vec![
-                "--window-theme",
-                "macos",
-                "--window-mode",
-                "dark",
-                "--theme",
-                "default-dark",
-                "--title=cargo test --workspace",
-            ],
-        ),
-        (
-            "windows-titled-light",
-            vec![
-                "--window-theme",
-                "windows",
-                "--window-mode",
-                "light",
-                "--theme",
-                "default-light",
-                "--title=cargo clippy --workspace --all-targets -- -D warnings",
-            ],
-        ),
-        (
-            "windows-no-title-dark",
-            vec![
-                "--window-theme",
-                "windows",
-                "--window-mode",
-                "dark",
-                "--theme",
-                "default-dark",
-                "--no-title",
-            ],
-        ),
-        (
-            "linux-dark",
-            vec![
-                "--window-theme",
-                "linux",
-                "--window-mode",
-                "dark",
-                "--theme",
-                "default-dark",
-                "--title=git status",
-            ],
-        ),
-    ] {
+    for (label, args) in cases {
         let svg_path = temp_dir.path().join(format!("{label}.svg"));
         let png_path = temp_dir.path().join(format!("{label}.png"));
 
         let echo_args = echo_command_args("hello");
-        for (format_flag, out_path) in [("--output", &svg_path), ("--output", &png_path)] {
+        for out_path in [&svg_path, &png_path] {
             let mut cmd_args = vec!["--no-config"];
             cmd_args.extend(args.iter().copied());
             cmd_args.extend([
-                format_flag,
+                "--output",
                 out_path.to_str().expect("utf-8 output path"),
                 "--",
             ]);
@@ -300,7 +250,6 @@ fn cli_renders_platform_window_themes_as_valid_svgs_and_pngs() {
         rendered_pngs.push((label, pixmap.data().to_vec()));
     }
 
-    // Confirm all 4 captures produce visually distinct raster outputs.
     for i in 0..rendered_pngs.len() {
         for j in (i + 1)..rendered_pngs.len() {
             assert_ne!(
@@ -310,6 +259,96 @@ fn cli_renders_platform_window_themes_as_valid_svgs_and_pngs() {
             );
         }
     }
+}
+
+#[test]
+fn cli_renders_platform_window_themes_as_valid_svgs_and_pngs() {
+    assert_distinct_window_theme_renders(&[
+        (
+            "macos-dark",
+            &[
+                "--window-theme",
+                "macos",
+                "--window-mode",
+                "dark",
+                "--theme",
+                "default-dark",
+                "--title=cargo test --workspace",
+            ],
+        ),
+        (
+            "windows-titled-light",
+            &[
+                "--window-theme",
+                "windows",
+                "--window-mode",
+                "light",
+                "--theme",
+                "default-light",
+                "--title=cargo clippy --workspace --all-targets -- -D warnings",
+            ],
+        ),
+        (
+            "windows-no-title-dark",
+            &[
+                "--window-theme",
+                "windows",
+                "--window-mode",
+                "dark",
+                "--theme",
+                "default-dark",
+                "--no-title",
+            ],
+        ),
+        (
+            "linux-dark",
+            &[
+                "--window-theme",
+                "linux",
+                "--window-mode",
+                "dark",
+                "--theme",
+                "default-dark",
+                "--title=git status",
+            ],
+        ),
+        (
+            "teletype-dark",
+            &[
+                "--window-theme",
+                "teletype",
+                "--window-mode",
+                "dark",
+                "--theme",
+                "default-dark",
+                "--title=cargo test --workspace",
+            ],
+        ),
+        (
+            "teletype-light",
+            &[
+                "--window-theme",
+                "teletype",
+                "--window-mode",
+                "light",
+                "--theme",
+                "default-light",
+                "--title=cargo test --workspace",
+            ],
+        ),
+        (
+            "teletype-no-title-dark",
+            &[
+                "--window-theme",
+                "teletype",
+                "--window-mode",
+                "dark",
+                "--theme",
+                "default-dark",
+                "--no-title",
+            ],
+        ),
+    ]);
 }
 
 #[test]
@@ -803,9 +842,9 @@ fn cli_supports_discovery_json_and_shell_completions() {
     let window_plain =
         String::from_utf8(window_themes_plain_run.stdout).expect("valid UTF-8 window theme list");
     assert!(!window_plain.contains('\x1b'));
-    assert!(window_plain.starts_with("Window Themes (4) [auto, light, dark]\n"));
-    assert!(window_plain.contains("generic  default"));
-    for name in ["generic", "macos", "windows", "linux"] {
+    assert!(window_plain.starts_with("Window Themes (5) [auto, light, dark]\n"));
+    assert!(window_plain.contains("generic   default"));
+    for name in ["generic", "macos", "windows", "linux", "teletype"] {
         assert!(window_plain.contains(name));
     }
 
@@ -819,7 +858,7 @@ fn cli_supports_discovery_json_and_shell_completions() {
         serde_json::from_slice(&window_themes_run.stdout).expect("valid --list-window-themes JSON");
     assert_eq!(
         window_json["window_themes"].as_array().map(Vec::len),
-        Some(4)
+        Some(5)
     );
 
     for shell in ["bash", "zsh", "fish", "powershell"] {

@@ -5,6 +5,7 @@ mod linux;
 mod listing;
 mod macos;
 mod palette;
+mod teletype;
 mod types;
 mod windows;
 
@@ -12,9 +13,9 @@ pub use listing::{
     WindowThemeListStyle, format_window_theme_list, format_window_theme_list_with_style,
 };
 pub use types::{
-    ControlAlignment, ControlHorizontalAnchor, ShadowSpec, TitleAlignment, TitlebarLayout,
-    WindowChrome, WindowChromeColors, WindowControlGlyph, WindowControlShape, WindowFrameLayout,
-    WindowMetrics, WindowThemeInfo, WindowsTabStripSpec,
+    ControlAlignment, ControlHorizontalAnchor, ShadowSpec, TeletypeBezelSpec, TitleAlignment,
+    TitlebarLayout, WindowChrome, WindowChromeColors, WindowControlGlyph, WindowControlShape,
+    WindowFrameLayout, WindowMetrics, WindowThemeInfo, WindowsTabStripSpec,
 };
 
 use crate::cli::{WindowMode, WindowTheme};
@@ -22,7 +23,7 @@ use crate::theme::ColorTheme;
 pub use crate::theme::ResolvedWindowMode;
 
 /// Built-in window chrome themes and their implementation status.
-pub const WINDOW_THEMES: [WindowThemeInfo; 4] = [
+pub const WINDOW_THEMES: [WindowThemeInfo; 5] = [
     WindowThemeInfo {
         theme: WindowTheme::Generic,
         name: "generic",
@@ -45,6 +46,12 @@ pub const WINDOW_THEMES: [WindowThemeInfo; 4] = [
         theme: WindowTheme::Linux,
         name: "linux",
         description: "GNOME / Adwaita headerbar style with Linux window controls",
+        implemented: true,
+    },
+    WindowThemeInfo {
+        theme: WindowTheme::Teletype,
+        name: "teletype",
+        description: "Matte hardware bezel with recessed screen well and SNAPTTY branding",
         implemented: true,
     },
 ];
@@ -72,6 +79,7 @@ pub(super) fn resolve_window_chrome_infallible(
         WindowTheme::Macos => macos::build_chrome(window_mode, color_theme),
         WindowTheme::Windows => windows::build_chrome(window_mode, color_theme),
         WindowTheme::Linux => linux::build_chrome(window_mode, color_theme),
+        WindowTheme::Teletype => teletype::build_chrome(window_mode, color_theme),
     }
 }
 
@@ -224,6 +232,7 @@ mod tests {
             WindowTheme::Macos,
             WindowTheme::Windows,
             WindowTheme::Linux,
+            WindowTheme::Teletype,
         ] {
             let chrome = resolve_window_chrome(theme, WindowMode::Auto, &dark)
                 .expect("window theme should resolve");
@@ -233,10 +242,10 @@ mod tests {
         let listed = format_window_theme_list();
         assert!(!listed.contains('\x1b'), "{listed}");
         assert!(
-            listed.starts_with("Window Themes (4) [auto, light, dark]\n"),
+            listed.starts_with("Window Themes (5) [auto, light, dark]\n"),
             "{listed}"
         );
-        assert!(listed.contains("  generic  default  "), "{listed}");
+        assert!(listed.contains("  generic   default  "), "{listed}");
         for entry in WINDOW_THEMES {
             assert!(listed.contains(entry.name), "{listed}");
             assert!(listed.contains(entry.description), "{listed}");
@@ -250,7 +259,7 @@ mod tests {
         let ansi = format_window_theme_list_with_style(WindowThemeListStyle::AnsiColor);
         assert!(
             ansi.starts_with(
-                "\x1b[1;36mWindow Themes\x1b[0m \x1b[2m(4 · modes: auto, light, dark)\x1b[0m\n"
+                "\x1b[1;36mWindow Themes\x1b[0m \x1b[2m(5 · modes: auto, light, dark)\x1b[0m\n"
             ),
             "{ansi}"
         );
@@ -262,6 +271,7 @@ mod tests {
 
         let plain = strip_ansi_csi(&ansi);
         assert!(plain.contains("generic  default"), "{plain}");
+        assert!(plain.contains("SNAPTTY"), "{plain}");
         assert!(
             plain.contains("title: centered · controls: none · modes: dark / light"),
             "{plain}"
@@ -305,7 +315,7 @@ mod tests {
                 frame_line_count += 1;
             }
         }
-        assert_eq!(frame_line_count, 16);
+        assert_eq!(frame_line_count, 20);
     }
 
     #[test]
@@ -429,7 +439,12 @@ mod tests {
         "})
         .expect("accented dark parses");
 
-        for theme in [WindowTheme::Macos, WindowTheme::Windows, WindowTheme::Linux] {
+        for theme in [
+            WindowTheme::Macos,
+            WindowTheme::Windows,
+            WindowTheme::Linux,
+            WindowTheme::Teletype,
+        ] {
             for (palette, mode) in [
                 (&dark, WindowMode::Auto),
                 (&dark, WindowMode::Light),
@@ -465,6 +480,21 @@ mod tests {
                             "Windows {mode:?} strip accessory contrast {accessory_contrast:.2} < 4.5"
                         );
                     }
+                    TitlebarLayout::TeletypeBezel(spec) => {
+                        let title_contrast =
+                            chrome.colors.title_text.contrast_ratio(spec.nameplate_fill);
+                        assert!(
+                            title_contrast >= 4.5,
+                            "Teletype {mode:?} nameplate title contrast {title_contrast:.2} < 4.5"
+                        );
+                        let brand_contrast = spec
+                            .brand_text_color
+                            .contrast_ratio(chrome.colors.titlebar_background);
+                        assert!(
+                            brand_contrast >= 4.5,
+                            "Teletype {mode:?} SNAPTTY brand contrast {brand_contrast:.2} < 4.5"
+                        );
+                    }
                 }
 
                 for control in &chrome.controls {
@@ -493,5 +523,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn teletype_chrome_has_recessed_bezel_brand_and_neutral_fallbacks() {
+        let dark = bundled_palette("default-dark");
+        let dark_chrome = resolve_window_chrome(WindowTheme::Teletype, WindowMode::Auto, &dark)
+            .expect("teletype dark chrome resolves");
+        assert_eq!(dark_chrome.mode, ResolvedWindowMode::Dark);
+        assert_eq!(dark_chrome.title_alignment, TitleAlignment::Centered);
+        assert_eq!(dark_chrome.control_alignment, ControlAlignment::None);
+        assert_eq!(dark_chrome.controls, Vec::new());
+        assert!(dark_chrome.colors.inner_highlight.is_some());
+        assert!((dark_chrome.metrics.corner_radius_pixels - 14.0).abs() < 1e-9);
+        assert!((dark_chrome.metrics.titlebar_height_pixels - 42.0).abs() < 1e-9);
+        assert!((dark_chrome.metrics.content_padding_left_pixels - 27.0).abs() < 1e-9);
+        assert!((dark_chrome.metrics.content_padding_bottom_pixels - 25.0).abs() < 1e-9);
+        assert!((dark_chrome.metrics.minimum_width_pixels - 320.0).abs() < 1e-9);
+
+        let TitlebarLayout::TeletypeBezel(dark_spec) = dark_chrome.titlebar else {
+            panic!("expected TeletypeBezel titlebar");
+        };
+        assert!((dark_spec.bezel_thickness_pixels - 11.0).abs() < 1e-9);
+        assert!((dark_spec.well_corner_radius_pixels - 6.0).abs() < 1e-9);
+        assert_eq!(dark_spec.led_color, dark.ansi[2]);
+
+        let light = bundled_palette("default-light");
+        let light_chrome = resolve_window_chrome(WindowTheme::Teletype, WindowMode::Auto, &light)
+            .expect("teletype light chrome resolves");
+        assert_eq!(light_chrome.mode, ResolvedWindowMode::Light);
+        let TitlebarLayout::TeletypeBezel(light_spec) = light_chrome.titlebar else {
+            panic!("expected TeletypeBezel titlebar");
+        };
+        assert_ne!(light_spec.keycap_base_fill, light_spec.keycap_top_fill);
+
+        let forced_light = resolve_window_chrome(WindowTheme::Teletype, WindowMode::Light, &dark)
+            .expect("teletype forced light resolves");
+        assert_eq!(
+            forced_light.colors.titlebar_background,
+            RgbColor::new(0xdc, 0xd9, 0xd5)
+        );
+        assert_eq!(forced_light.colors.terminal_background, dark.background);
+
+        let forced_dark = resolve_window_chrome(WindowTheme::Teletype, WindowMode::Dark, &light)
+            .expect("teletype forced dark resolves");
+        assert_eq!(
+            forced_dark.colors.titlebar_background,
+            RgbColor::new(0x3a, 0x39, 0x36)
+        );
+        assert_eq!(forced_dark.colors.terminal_background, light.background);
     }
 }
