@@ -55,6 +55,10 @@ pub(super) struct OutputArgs {
     #[arg(short, long)]
     pub(super) clipboard: bool,
 
+    /// Maximum time to wait for subprocess clipboard helpers (`0` disables)
+    #[arg(long, value_name = "DURATION", requires = "clipboard")]
+    pub(super) clipboard_timeout: Option<TimeoutSetting>,
+
     /// Print structured JSON metadata to stdout
     #[arg(long)]
     pub(super) json: bool,

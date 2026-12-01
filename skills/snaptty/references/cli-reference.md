@@ -23,6 +23,7 @@ snaptty [OPTIONS] [--] [COMMAND...]
 | `-o`, `--output <PATH>` | `.png` or `.svg` file path | `—` | At least one of `--output` or `--clipboard` is required; creates parent directories automatically |
 | `--format <FORMAT>` | `png` \| `svg` | Inferred from `--output` | Case-insensitive `.png`/`.svg` inference; requires `--output` |
 | `-c`, `--clipboard` | Boolean flag | `false` | Copies rendered PNG to the system clipboard; can be combined with `--output` |
+| `--clipboard-timeout <DURATION>` | `humantime` duration (`60s`, `2m`, `500ms`) or `0` | `60s` | Maximum wait time for subprocess clipboard helpers (WSL PowerShell, `wl-copy`, `xclip`); `0` disables timeout. Requires `--clipboard` |
 | `--json` | Boolean flag | `false` | Prints compact single-line JSON metadata to stdout; also valid with `--list-themes` and `--list-window-themes` |
 
 ### Command Execution
@@ -112,6 +113,7 @@ snaptty [OPTIONS] [--] [COMMAND...]
 | `shadow` | boolean | `true` |
 | `outline_text` | boolean | `false` |
 | `timeout` | duration string (`"30s"`, `"0"`) | `"30s"` |
+| `clipboard_timeout` | duration string (`"60s"`, `"0"`) | `"60s"` |
 | `ignore_exit_code` | boolean | `false` |
 
 ---
@@ -122,3 +124,4 @@ snaptty [OPTIONS] [--] [COMMAND...]
 - **Windows**: Built-in Win32 clipboard support.
 - **WSL**: Uses bundled PowerShell helper script.
 - **Linux**: Requires `wl-copy` (Wayland) or `xclip` (X11) installed on `PATH`.
+- Subprocess-based backends (WSL PowerShell bridge and Linux `wl-copy`/`xclip`) default to a `60s` timeout, configurable via `--clipboard-timeout` or `clipboard_timeout` in `config.toml` (`"0"` disables).

@@ -32,3 +32,6 @@
 # Command execution safety
 # timeout = "30s"
 # ignore_exit_code = false
+
+# Clipboard helper subprocess timeout ("0" disables; used on WSL and Linux)
+# clipboard_timeout = "60s"

@@ -9,7 +9,7 @@ mod types;
 #[cfg(windows)]
 mod windows;
 
-use std::time::Duration;
+use crate::cli::TimeoutSetting;
 
 pub use encoding::{
     encode_dibv5, encode_png_base64, encode_powershell_encoded_command, wsl_powershell_script,
@@ -41,47 +41,33 @@ pub fn resolve_system_backend() -> anyhow::Result<ClipboardBackend> {
 
 /// Copies a rendered PNG image to the clipboard using `backend`.
 ///
-/// # Errors
-///
-/// Returns an error if the target clipboard backend fails (and, on WSL, any `WSLg` fallback also
-/// fails or is unavailable).
-pub fn copy_image(backend: &ClipboardBackend, image: &ClipboardImage<'_>) -> anyhow::Result<()> {
-    copy_image_with_timeouts(
-        backend,
-        image,
-        subprocess::LINUX_TOOL_TIMEOUT,
-        subprocess::WSL_POWERSHELL_TIMEOUT,
-    )
-}
-
-/// Copies a rendered PNG image using explicit subprocess timeouts (useful for integration tests).
+/// `timeout` applies to subprocess-based backends (`wl-copy`, `xclip`, and the WSL PowerShell
+/// bridge) and is ignored by native in-process macOS and Windows backends.
 ///
 /// # Errors
 ///
-/// Returns an error if the target clipboard backend fails or exceeds the configured timeout.
-pub fn copy_image_with_timeouts(
+/// Returns an error if the target clipboard backend fails, exceeds `timeout`, or (on WSL) fails
+/// without a working `WSLg` fallback.
+pub fn copy_image(
     backend: &ClipboardBackend,
     image: &ClipboardImage<'_>,
-    linux_timeout: Duration,
-    wsl_timeout: Duration,
+    timeout: TimeoutSetting,
 ) -> anyhow::Result<()> {
     match backend {
         ClipboardBackend::MacosPasteboard => copy_macos(image.png_bytes),
         ClipboardBackend::WindowsNative => copy_windows(image),
-        ClipboardBackend::LinuxTool(tool) => {
-            copy_via_linux_tool(tool, image.png_bytes, linux_timeout)
-        }
+        ClipboardBackend::LinuxTool(tool) => copy_via_linux_tool(tool, image.png_bytes, timeout),
         ClipboardBackend::WslPowerShell {
             executable,
             fallback,
-        } => match copy_via_wsl_powershell(executable, image.png_bytes, wsl_timeout) {
+        } => match copy_via_wsl_powershell(executable, image.png_bytes, timeout) {
             Ok(()) => Ok(()),
             Err(wsl_error) => {
                 let Some(fallback_tool) = fallback else {
                     return Err(wsl_error);
                 };
 
-                match copy_via_linux_tool(fallback_tool, image.png_bytes, linux_timeout) {
+                match copy_via_linux_tool(fallback_tool, image.png_bytes, timeout) {
                     Ok(()) => {
                         eprintln!(
                             "warning: WSL Windows clipboard bridge failed ({wsl_error:#}); fell back to WSLg clipboard"

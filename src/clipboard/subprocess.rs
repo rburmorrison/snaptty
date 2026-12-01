@@ -10,9 +10,7 @@ use super::encoding::{
     encode_png_base64, encode_powershell_encoded_command, wsl_powershell_script,
 };
 use super::types::LinuxClipboardTool;
-
-pub(super) const LINUX_TOOL_TIMEOUT: Duration = Duration::from_secs(10);
-pub(super) const WSL_POWERSHELL_TIMEOUT: Duration = Duration::from_secs(15);
+use crate::cli::TimeoutSetting;
 
 const MAX_STDERR_CAPTURE_BYTES: u64 = 64 * 1024;
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -27,7 +25,7 @@ const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 pub fn copy_via_linux_tool(
     tool: &LinuxClipboardTool,
     png_bytes: &[u8],
-    timeout: Duration,
+    timeout: TimeoutSetting,
 ) -> anyhow::Result<()> {
     let (executable, args, label): (&Path, &[&str], &str) = match tool {
         LinuxClipboardTool::WlCopy { executable } => {
@@ -72,7 +70,7 @@ pub fn copy_via_linux_tool(
 pub fn copy_via_wsl_powershell(
     executable: &Path,
     png_bytes: &[u8],
-    timeout: Duration,
+    timeout: TimeoutSetting,
 ) -> anyhow::Result<()> {
     let mut payload = encode_png_base64(png_bytes).into_bytes();
     // Trailing newline ensures PowerShell's line-based `$input` pipeline enumerator terminates cleanly.
@@ -157,10 +155,25 @@ fn join_stdin_writer_checked(writer: Option<JoinHandle<io::Result<()>>>) -> io::
 
 fn wait_with_timeout(
     child: &mut Child,
-    timeout: Duration,
+    timeout: TimeoutSetting,
     label: &str,
 ) -> anyhow::Result<ExitStatus> {
-    let deadline = Instant::now() + timeout;
+    let deadline = match timeout {
+        TimeoutSetting::Disabled => {
+            return child
+                .wait()
+                .with_context(|| format!("Failed while waiting for {label}"));
+        }
+        TimeoutSetting::Limited(duration) => match Instant::now().checked_add(duration) {
+            Some(deadline) => (deadline, duration),
+            None => {
+                return child
+                    .wait()
+                    .with_context(|| format!("Failed while waiting for {label}"));
+            }
+        },
+    };
+    let (deadline, duration) = deadline;
 
     loop {
         if let Some(status) = child
@@ -174,7 +187,7 @@ fn wait_with_timeout(
         if remaining.is_zero() {
             let _ = child.kill();
             let _ = child.wait();
-            anyhow::bail!("{label} timed out after {timeout:?}");
+            anyhow::bail!("{label} timed out after {duration:?}");
         }
 
         thread::sleep(remaining.min(WAIT_POLL_INTERVAL));

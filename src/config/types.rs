@@ -50,6 +50,9 @@ pub const DEFAULT_PADDING_PIXELS: u32 = 24;
 pub const DEFAULT_SHOW_SHADOW: bool = true;
 /// Built-in default child execution timeout.
 pub const DEFAULT_TIMEOUT: TimeoutSetting = TimeoutSetting::Limited(Duration::from_secs(30));
+/// Built-in default timeout for subprocess-based clipboard backends (WSL PowerShell and Linux tools).
+pub const DEFAULT_CLIPBOARD_TIMEOUT: TimeoutSetting =
+    TimeoutSetting::Limited(Duration::from_secs(60));
 /// Built-in default non-zero child exit code handling.
 pub const DEFAULT_IGNORE_EXIT_CODE: bool = false;
 
@@ -89,6 +92,8 @@ pub struct FileConfig {
     pub outline_text: Option<bool>,
     /// Maximum child command execution duration.
     pub timeout: Option<TimeoutSetting>,
+    /// Maximum duration to wait for subprocess-based clipboard helpers (`"0"` disables).
+    pub clipboard_timeout: Option<TimeoutSetting>,
     /// Whether to exit `0` even if the child command exits non-zero.
     pub ignore_exit_code: Option<bool>,
 }
@@ -178,4 +183,6 @@ pub struct ResolvedConfig {
     pub styling: StylingConfig,
     /// Whether to emit structured JSON metadata to stdout.
     pub json_output: bool,
+    /// Maximum duration to wait for subprocess-based clipboard helpers.
+    pub clipboard_timeout: TimeoutSetting,
 }

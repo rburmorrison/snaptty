@@ -95,6 +95,7 @@ fn validate(raw: RawArgs, stdin_kind: StdinKind) -> Result<Action, clap::Error> 
     }
 
     let json_output = raw.output.json;
+    let clipboard_timeout = raw.output.clipboard_timeout;
     let output = resolve_output_targets(raw.output)?;
     let timeout = raw.execution.timeout;
     let ignore_exit_code = resolve_toggle(
@@ -110,6 +111,7 @@ fn validate(raw: RawArgs, stdin_kind: StdinKind) -> Result<Action, clap::Error> 
         output,
         source,
         timeout,
+        clipboard_timeout,
         ignore_exit_code,
         rows: resolve_dimension(raw.sizing.rows, raw.sizing.max_rows),
         columns: resolve_dimension(raw.sizing.columns, raw.sizing.max_columns),
@@ -134,6 +136,24 @@ fn ensure_no_capture_args_with_discovery(
     raw: &RawArgs,
     discovery_flag: &str,
 ) -> Result<(), clap::Error> {
+    if let Some(flag) = first_conflicting_capture_flag(raw) {
+        return Err(cli_error(
+            ErrorKind::ArgumentConflict,
+            format!("Option {discovery_flag} cannot be combined with {flag}"),
+        ));
+    }
+
+    if !raw.target_command.is_empty() {
+        return Err(cli_error(
+            ErrorKind::ArgumentConflict,
+            format!("Option {discovery_flag} cannot be combined with target command arguments"),
+        ));
+    }
+
+    Ok(())
+}
+
+fn first_conflicting_capture_flag(raw: &RawArgs) -> Option<&'static str> {
     let RawArgs {
         output,
         execution,
@@ -142,13 +162,14 @@ fn ensure_no_capture_args_with_discovery(
         title,
         styling,
         config_discovery,
-        target_command,
+        target_command: _,
     } = raw;
 
     let OutputArgs {
         output: output_path,
         format,
         clipboard,
+        clipboard_timeout,
         json: _,
     } = output;
     let ExecutionArgs {
@@ -188,10 +209,11 @@ fn ensure_no_capture_args_with_discovery(
         completions: _,
     } = config_discovery;
 
-    let conflicting_flag = [
+    [
         (output_path.is_some(), "--output"),
         (format.is_some(), "--format"),
         (*clipboard, "--clipboard"),
+        (clipboard_timeout.is_some(), "--clipboard-timeout"),
         (shell.is_some(), "--shell"),
         (timeout.is_some(), "--timeout"),
         (*ignore_exit_code, "--ignore-exit-code"),
@@ -221,23 +243,7 @@ fn ensure_no_capture_args_with_discovery(
         (*no_config, "--no-config"),
     ]
     .into_iter()
-    .find_map(|(is_present, flag)| is_present.then_some(flag));
-
-    if let Some(flag) = conflicting_flag {
-        return Err(cli_error(
-            ErrorKind::ArgumentConflict,
-            format!("Option {discovery_flag} cannot be combined with {flag}"),
-        ));
-    }
-
-    if !target_command.is_empty() {
-        return Err(cli_error(
-            ErrorKind::ArgumentConflict,
-            format!("Option {discovery_flag} cannot be combined with target command arguments"),
-        ));
-    }
-
-    Ok(())
+    .find_map(|(is_present, flag)| is_present.then_some(flag))
 }
 
 fn ensure_non_empty(value: Option<&str>, flag_name: &str) -> Result<(), clap::Error> {
@@ -506,6 +512,7 @@ mod tests {
             })
         );
         assert_eq!(options.timeout, None);
+        assert_eq!(options.clipboard_timeout, None);
         assert_eq!(options.ignore_exit_code, None);
         assert_eq!(options.rows, None);
         assert_eq!(options.columns, None);
@@ -571,6 +578,30 @@ mod tests {
             format_without_output.kind(),
             ErrorKind::MissingRequiredArgument
         );
+
+        let clipboard_with_timeout =
+            parse_capture(&["-c", "--clipboard-timeout", "90s", "--", "ls"]);
+        assert_eq!(
+            clipboard_with_timeout.clipboard_timeout,
+            Some(TimeoutSetting::Limited(Duration::from_secs(90)))
+        );
+
+        let clipboard_disabled_timeout =
+            parse_capture(&["-c", "--clipboard-timeout", "0", "--", "ls"]);
+        assert_eq!(
+            clipboard_disabled_timeout.clipboard_timeout,
+            Some(TimeoutSetting::Disabled)
+        );
+
+        let timeout_without_clipboard =
+            parse_err(&["-o", "a.png", "--clipboard-timeout", "90s", "--", "ls"]);
+        assert_eq!(
+            timeout_without_clipboard.kind(),
+            ErrorKind::MissingRequiredArgument
+        );
+
+        let invalid_clipboard_timeout = parse_err(&["-c", "--clipboard-timeout", "90", "--", "ls"]);
+        assert_eq!(invalid_clipboard_timeout.kind(), ErrorKind::ValueValidation);
     }
 
     #[test]
@@ -1126,6 +1157,7 @@ mod tests {
             assert_ne!(script.trim(), "");
             assert!(script.contains("snaptty"));
             assert!(script.contains("outline-text"));
+            assert!(script.contains("clipboard-timeout"));
             assert!(script.contains("json"));
             assert!(script.contains("completions"));
         }
@@ -1148,6 +1180,14 @@ mod tests {
     fn stdin_pipe_mode_auto_detects_piped_input_and_rejects_command_only_flags() {
         let basic = parse_capture_with_stdin(&["-o", "piped.png"], StdinKind::Piped);
         assert_eq!(basic.source, CaptureSource::Stdin);
+
+        let clipboard_stdin =
+            parse_capture_with_stdin(&["-c", "--clipboard-timeout", "45s"], StdinKind::Piped);
+        assert_eq!(clipboard_stdin.source, CaptureSource::Stdin);
+        assert_eq!(
+            clipboard_stdin.clipboard_timeout,
+            Some(TimeoutSetting::Limited(Duration::from_secs(45)))
+        );
 
         let configured = parse_capture_with_stdin(
             &[

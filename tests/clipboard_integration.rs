@@ -10,9 +10,11 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use base64::Engine as _;
 #[cfg(unix)]
+use snaptty::cli::TimeoutSetting;
+#[cfg(unix)]
 use snaptty::clipboard::{
-    ClipboardBackend, ClipboardImage, LinuxClipboardTool, copy_image_with_timeouts,
-    copy_via_linux_tool, copy_via_wsl_powershell,
+    ClipboardBackend, ClipboardImage, LinuxClipboardTool, copy_image, copy_via_linux_tool,
+    copy_via_wsl_powershell,
 };
 
 #[cfg(unix)]
@@ -50,7 +52,7 @@ fn fake_wl_copy_and_xclip_receive_png_and_do_not_hang_on_forked_daemons() {
             executable: wl_copy_exe,
         },
         SAMPLE_PNG,
-        Duration::from_secs(5),
+        TimeoutSetting::Limited(Duration::from_secs(5)),
     )
     .expect("fake wl-copy succeeds");
     assert!(
@@ -83,7 +85,7 @@ fn fake_wl_copy_and_xclip_receive_png_and_do_not_hang_on_forked_daemons() {
             executable: xclip_exe,
         },
         SAMPLE_PNG,
-        Duration::from_secs(5),
+        TimeoutSetting::Limited(Duration::from_secs(5)),
     )
     .expect("fake xclip succeeds");
     assert!(
@@ -119,8 +121,12 @@ fn fake_wsl_powershell_decodes_base64_and_propagates_stderr_and_fallback() {
         ),
     );
 
-    copy_via_wsl_powershell(&ps_ok_exe, SAMPLE_PNG, Duration::from_secs(5))
-        .expect("fake powershell succeeds");
+    copy_via_wsl_powershell(
+        &ps_ok_exe,
+        SAMPLE_PNG,
+        TimeoutSetting::Limited(Duration::from_secs(5)),
+    )
+    .expect("fake powershell succeeds");
 
     let recorded_args = fs::read_to_string(&ps_args_path).expect("read ps args");
     assert!(recorded_args.starts_with("-NoProfile|-NonInteractive|-STA|-EncodedCommand|"));
@@ -152,8 +158,12 @@ fn fake_wsl_powershell_decodes_base64_and_propagates_stderr_and_fallback() {
         "powershell-fail.exe",
         "#!/bin/sh\ncat >/dev/null\necho 'simulated COM STA error' >&2\nexit 1\n",
     );
-    let err = copy_via_wsl_powershell(&ps_fail_exe, SAMPLE_PNG, Duration::from_secs(5))
-        .expect_err("failing powershell should error");
+    let err = copy_via_wsl_powershell(
+        &ps_fail_exe,
+        SAMPLE_PNG,
+        TimeoutSetting::Limited(Duration::from_secs(5)),
+    )
+    .expect_err("failing powershell should error");
     assert!(
         err.to_string().contains("simulated COM STA error"),
         "unexpected error: {err}"
@@ -177,11 +187,10 @@ fn fake_wsl_powershell_decodes_base64_and_propagates_stderr_and_fallback() {
         height_pixels: 1,
         straight_rgba_bytes: None,
     };
-    copy_image_with_timeouts(
+    copy_image(
         &backend,
         &image,
-        Duration::from_secs(5),
-        Duration::from_secs(5),
+        TimeoutSetting::Limited(Duration::from_secs(5)),
     )
     .expect("WSL runtime failure falls back to WSLg wl-copy");
     assert_eq!(
@@ -206,7 +215,7 @@ fn large_payload_timeouts_and_early_exit_truncation_do_not_deadlock() {
             executable: slow_wl_copy,
         },
         &large_png,
-        Duration::from_millis(150),
+        TimeoutSetting::Limited(Duration::from_millis(150)),
     )
     .expect_err("slow linux tool with large payload should time out");
     assert!(wl_err.to_string().contains("timed out"), "err: {wl_err}");
@@ -222,8 +231,12 @@ fn large_payload_timeouts_and_early_exit_truncation_do_not_deadlock() {
         "#!/bin/sh\nsleep 5 &\nsleep 5\n",
     );
     let ps_start = Instant::now();
-    let ps_err = copy_via_wsl_powershell(&slow_ps, &large_png, Duration::from_millis(150))
-        .expect_err("slow powershell with large payload should time out");
+    let ps_err = copy_via_wsl_powershell(
+        &slow_ps,
+        &large_png,
+        TimeoutSetting::Limited(Duration::from_millis(150)),
+    )
+    .expect_err("slow powershell with large payload should time out");
     assert!(ps_err.to_string().contains("timed out"), "err: {ps_err}");
     assert!(
         ps_start.elapsed() < Duration::from_secs(2),
@@ -238,7 +251,7 @@ fn large_payload_timeouts_and_early_exit_truncation_do_not_deadlock() {
             executable: early_zero_exit,
         },
         &large_png,
-        Duration::from_secs(5),
+        TimeoutSetting::Limited(Duration::from_secs(5)),
     )
     .expect_err("premature exit 0 without draining large stdin should fail");
     assert!(
@@ -247,6 +260,20 @@ fn large_payload_timeouts_and_early_exit_truncation_do_not_deadlock() {
             .contains("Failed to write PNG data"),
         "unexpected error: {truncated_err}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn disabled_clipboard_timeout_allows_slow_subprocess_to_finish() {
+    let temp_dir = tempfile::tempdir().expect("temp dir");
+    let delayed_ps = write_executable_script(
+        temp_dir.path(),
+        "delayed-powershell.exe",
+        "#!/bin/sh\ncat >/dev/null\nsleep 0.05\n",
+    );
+
+    copy_via_wsl_powershell(&delayed_ps, SAMPLE_PNG, TimeoutSetting::Disabled)
+        .expect("disabled timeout should allow subprocess to finish");
 }
 
 #[test]

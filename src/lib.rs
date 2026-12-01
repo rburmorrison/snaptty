@@ -145,6 +145,7 @@ fn run_capture(options: cli::CaptureOptions) -> anyhow::Result<ExitCode> {
     let written_file_bytes = deliver_outputs(
         &resolved.output,
         clipboard_backend.as_ref(),
+        resolved.clipboard_timeout,
         &rendered_svg,
         outlined_svg.as_deref(),
         rasterized.as_ref(),
@@ -233,6 +234,7 @@ fn render_outputs(
 fn deliver_outputs(
     output_targets: &cli::OutputTargets,
     clipboard_backend: Option<&clipboard::ClipboardBackend>,
+    clipboard_timeout: cli::TimeoutSetting,
     rendered_svg: &render::RenderedSvg,
     outlined_svg: Option<&str>,
     rasterized: Option<&render::RasterizedImage>,
@@ -263,7 +265,7 @@ fn deliver_outputs(
             height_pixels: image.height_pixels,
             straight_rgba_bytes: image.straight_rgba_bytes.as_deref(),
         };
-        clipboard::copy_image(backend, &clipboard_image)?;
+        clipboard::copy_image(backend, &clipboard_image, clipboard_timeout)?;
     }
 
     Ok(written_file_bytes)

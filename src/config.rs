@@ -9,11 +9,12 @@ use anyhow::Context as _;
 
 pub use io::{default_config_dir, default_config_path, load_config};
 pub use types::{
-    DEFAULT_FONT, DEFAULT_FONT_SIZE_PIXELS, DEFAULT_IGNORE_EXIT_CODE, DEFAULT_MAX_COLUMNS,
-    DEFAULT_MAX_ROWS, DEFAULT_OUTLINE_TEXT, DEFAULT_PADDING_PIXELS, DEFAULT_PROMPT,
-    DEFAULT_SCALE_FACTOR, DEFAULT_SHOW_PROMPT, DEFAULT_SHOW_SHADOW, DEFAULT_SHOW_TITLE,
-    DEFAULT_THEME, DEFAULT_TIMEOUT, DEFAULT_WINDOW_MODE, DEFAULT_WINDOW_THEME, ExecutionConfig,
-    FileConfig, PromptDisplay, ResolvedConfig, SizingConfig, StylingConfig, TitleDisplay,
+    DEFAULT_CLIPBOARD_TIMEOUT, DEFAULT_FONT, DEFAULT_FONT_SIZE_PIXELS, DEFAULT_IGNORE_EXIT_CODE,
+    DEFAULT_MAX_COLUMNS, DEFAULT_MAX_ROWS, DEFAULT_OUTLINE_TEXT, DEFAULT_PADDING_PIXELS,
+    DEFAULT_PROMPT, DEFAULT_SCALE_FACTOR, DEFAULT_SHOW_PROMPT, DEFAULT_SHOW_SHADOW,
+    DEFAULT_SHOW_TITLE, DEFAULT_THEME, DEFAULT_TIMEOUT, DEFAULT_WINDOW_MODE, DEFAULT_WINDOW_THEME,
+    ExecutionConfig, FileConfig, PromptDisplay, ResolvedConfig, SizingConfig, StylingConfig,
+    TitleDisplay,
 };
 
 use crate::cli::{
@@ -124,6 +125,10 @@ pub fn resolve_config(options: CaptureOptions, file: FileConfig) -> ResolvedConf
         title,
         styling,
         json_output: options.json_output,
+        clipboard_timeout: options
+            .clipboard_timeout
+            .or(file.clipboard_timeout)
+            .unwrap_or(DEFAULT_CLIPBOARD_TIMEOUT),
     }
 }
 
@@ -267,6 +272,10 @@ mod tests {
             }
         );
         assert!(!resolved.json_output);
+        assert_eq!(
+            resolved.clipboard_timeout,
+            TimeoutSetting::Limited(Duration::from_secs(60))
+        );
     }
 
     #[test]
@@ -288,6 +297,7 @@ mod tests {
             shadow = false
             outline_text = true
             timeout = "45s"
+            clipboard_timeout = "90s"
             ignore_exit_code = true
         "##};
 
@@ -317,6 +327,10 @@ mod tests {
             parsed.timeout,
             Some(TimeoutSetting::Limited(Duration::from_secs(45)))
         );
+        assert_eq!(
+            parsed.clipboard_timeout,
+            Some(TimeoutSetting::Limited(Duration::from_secs(90)))
+        );
         assert_eq!(parsed.ignore_exit_code, Some(true));
     }
 
@@ -332,6 +346,8 @@ mod tests {
             "font = \"\"",
             "font = \"  \"",
             "timeout = \"30\"",
+            "clipboard_timeout = \"60\"",
+            "clipboard_timeout = \"\"",
             "background = \"red\"",
             "background = \"linear-gradient(#000)\"",
             "background = \"linear-gradient(45px, #000, #fff)\"",
@@ -380,6 +396,7 @@ mod tests {
             shadow = false
             outline_text = true
             timeout = "10s"
+            clipboard_timeout = "2m"
             ignore_exit_code = true
         "#})
         .expect("valid file config");
@@ -432,6 +449,10 @@ mod tests {
         assert_eq!(
             resolved.execution.timeout,
             TimeoutSetting::Limited(Duration::from_secs(10))
+        );
+        assert_eq!(
+            resolved.clipboard_timeout,
+            TimeoutSetting::Limited(Duration::from_secs(120))
         );
     }
 
@@ -534,6 +555,7 @@ mod tests {
         assert!(parsed.shadow.is_some());
         assert!(parsed.outline_text.is_some());
         assert!(parsed.timeout.is_some());
+        assert!(parsed.clipboard_timeout.is_some());
         assert!(parsed.ignore_exit_code.is_some());
 
         assert_eq!(
@@ -593,6 +615,31 @@ mod tests {
         assert_eq!(
             hidden_title.execution.timeout,
             TimeoutSetting::Limited(Duration::from_secs(30))
+        );
+    }
+
+    #[test]
+    fn clipboard_timeout_zero_disables_timeout() {
+        let parsed = parse_config_toml("clipboard_timeout = \"0\"\n").expect("valid zero timeout");
+        assert_eq!(parsed.clipboard_timeout, Some(TimeoutSetting::Disabled));
+
+        let resolved = resolve_config(minimal_cli_options(), parsed);
+        assert_eq!(resolved.clipboard_timeout, TimeoutSetting::Disabled);
+
+        let file_with_timeout =
+            parse_config_toml("clipboard_timeout = \"90s\"\n").expect("valid file timeout");
+        let cli_duration = parse_capture_cli(&["-c", "--clipboard-timeout", "30s", "--", "ls"]);
+        let resolved_override = resolve_config(cli_duration, file_with_timeout.clone());
+        assert_eq!(
+            resolved_override.clipboard_timeout,
+            TimeoutSetting::Limited(Duration::from_secs(30))
+        );
+
+        let cli_disabled = parse_capture_cli(&["-c", "--clipboard-timeout", "0", "--", "ls"]);
+        let resolved_disabled = resolve_config(cli_disabled, file_with_timeout);
+        assert_eq!(
+            resolved_disabled.clipboard_timeout,
+            TimeoutSetting::Disabled
         );
     }
 }

@@ -58,12 +58,12 @@ pub enum WindowMode {
     Dark,
 }
 
-/// Timeout policy for the child command.
+/// Timeout policy for command execution, stdin capture, and clipboard helper subprocesses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutSetting {
-    /// Disable the execution timeout.
+    /// Disable the timeout.
     Disabled,
-    /// Terminate the child process if execution exceeds this duration.
+    /// Abort or terminate if the operation exceeds this duration.
     Limited(Duration),
 }
 
@@ -226,6 +226,8 @@ pub struct CaptureOptions {
     pub source: CaptureSource,
     /// Optional execution timeout override.
     pub timeout: Option<TimeoutSetting>,
+    /// Optional clipboard subprocess timeout override.
+    pub clipboard_timeout: Option<TimeoutSetting>,
     /// Optional override for exiting `0` even if the child exits non-zero.
     pub ignore_exit_code: Option<bool>,
     /// Fixed or bounded row count override.
