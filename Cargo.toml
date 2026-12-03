@@ -14,7 +14,7 @@ allow_attributes_without_reason = "deny"
 
 [package]
 name = "snaptty"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Create styled PNG and SVG screenshots from CLI commands or piped stdin"
 license = "AGPL-3.0-or-later"
@@ -26,6 +26,7 @@ exclude = [
     "/.github",
     "/.gitignore",
     "/AGENTS.md",
+    "/cliff.toml",
     "/clippy.toml",
     "/docs",
     "/skills",
